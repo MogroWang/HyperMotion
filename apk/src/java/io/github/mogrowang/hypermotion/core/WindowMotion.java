@@ -133,7 +133,7 @@ public final class WindowMotion {
     /** 窗口整体（无因子）。 */
     private Row mid = new Row(1.0, 1.0);
 
-    /** 网格，顶到底。 */
+    /** 网格，顶到底。行数可变：模型用 9 行（着色器只有两行），演示用 24 行。 */
     private Row[] rows = new Row[Genie.ROWS];
 
     /** 最近一次 evaluate 时包住 genie 的矩形：窗口要映射到这个矩形上。 */
@@ -169,15 +169,28 @@ public final class WindowMotion {
     private final double[] cs = new double[Genie.ROWS];
     private final Genie.Fit fitResult = new Genie.Fit();
     private final float[] shapeOut = new float[4];
+    /** 这一实例的网格行数。 */
+    private final int rowCount;
 
     /** follow 在还没有过 start 时用的一组默认参数。 */
     private static final Params sDefaultParams = new Params(
             new SpringParams(1.0, 0.35), new SpringParams(1.0, 0.35), new SpringParams(1.0, 0.42));
 
     public WindowMotion() {
-        for (int i = 0; i < Genie.ROWS; i++) {
+        this(Genie.ROWS);
+    }
+
+    /** @param rowCount 网格行数：模型 9，演示 24 */
+    public WindowMotion(int rowCount) {
+        this.rowCount = Math.max(2, rowCount);
+        rows = new Row[this.rowCount];
+        for (int i = 0; i < this.rowCount; i++) {
             rows[i] = new Row(1.0, 1.0);
         }
+    }
+
+    public int rows() {
+        return rowCount;
     }
 
     public int version() {
@@ -216,9 +229,9 @@ public final class WindowMotion {
         this.params = params;
         genieG = g;
         mid = new Row(1.0, 1.0);
-        rows = new Row[Genie.ROWS];
-        for (int i = 0; i < Genie.ROWS; i++) {
-            double f = Genie.factor(g, i / (Genie.ROWS - 1.0), opening);
+        rows = new Row[rowCount];
+        for (int i = 0; i < rowCount; i++) {
+            double f = Genie.factor(g, i / (rowCount - 1.0), opening);
             rows[i] = new Row(f, opening ? f : 1.0);
         }
         mid.start(from, to, vx, vy, vw, t, params);
@@ -388,7 +401,7 @@ public final class WindowMotion {
 
     /**
      * 逐行的几何，供「显示每一条」这类诊断视图把网格画出来。
-     * {@code out} 长度至少 3·{@link Genie#ROWS}，依次填 cx、width、y（该行的位置）。
+     * {@code out} 长度至少 3·{@link #rows()}，依次填 cx、width、y（该行的位置）。
      */
     public void rowGeometry(float[] out) {
         int n = rows.length;
@@ -397,10 +410,6 @@ public final class WindowMotion {
             out[i * 3 + 1] = (float) ws[i];
             out[i * 3 + 2] = (float) ys[i];
         }
-    }
-
-    public static int rowCount() {
-        return Genie.ROWS;
     }
 
     /** 沿运动方向的仿射拉伸参数，写成 3×3 矩阵的分量顺序 {@code [MSCALE_X, MSKEW_X, MTRANS_X, ...]}。 */
@@ -483,7 +492,7 @@ public final class WindowMotion {
      * 弹簧是闭式的，所以直到本对象再次改变方向（{@link #version}）之前它给出相同的矩形。
      */
     public WindowMotion copy() {
-        WindowMotion m = new WindowMotion();
+        WindowMotion m = new WindowMotion(rowCount);
         m.copyFrom(this);
         return m;
     }

@@ -2,6 +2,7 @@ package io.github.mogrowang.hypermotion.rt;
 
 import android.graphics.Matrix;
 
+import io.github.mogrowang.hypermotion.core.MotionSpec;
 import io.github.mogrowang.hypermotion.core.VelocityFit;
 
 import java.util.ArrayList;
@@ -14,25 +15,30 @@ import java.util.Map;
  * 观察并改写 {@code SurfaceControl.Transaction} 对图层的写入。
  *
  * <p>这是整个模块里唯一真正「跨 ROM」的一层：{@code setMatrix} / {@code setPosition} /
- * {@code setAlpha} 是任何 Android 启动器都要用到的公共面（虽然是 {@code @hide}），不必知道
- * 小米把过渡写在哪个类里。分工是：
+ * {@code setAlpha} 是任何启动器都要经过的公共面（虽标 {@code @hide}），不必知道小米把过渡写在
+ * 哪个类里。分工：
  *
  * <ul>
- *   <li><b>旁路（默认）</b>：只记录每个图层每帧写了什么，据此拟合出窗口在屏幕上的位置、
- *       缩放与其速度。不做任何改写 —— 这就是文章里「先接入真实事件，只记录判定」那一步。
- *   <li><b>接管</b>：松手后把速度差做成一个衰减的偏移叠加到系统自己的值上（{@link Additive}）。
- *       系统的曲线继续跑，我们只补一个误差项，因此位置连续、速度也连续。
+ *   <li><b>旁路</b>：只记录每个图层每帧写了什么，据此拟合出它在屏幕上的位置、缩放与速度。
+ *   <li><b>加法偏移</b>（默认）：松手后把速度差做成衰减的误差项叠上去，位置与速度都连续。
+ *   <li><b>接管</b>（可选）：打开应用时终点已知（全屏），直接用弹簧驱动矩阵。
  * </ul>
  *
- * <p>这样做的代价是：一次只能有一段活跃的修正（并行飞行要结构化接管才做得到），
- * 且修正只作用于「正在动的那一个图层」。收益是它不依赖任何固件特定的类名，装上去就有效果。
+ * <h3>两个时间基，别混</h3>
+ * 速度拟合只用<b>真实时间</b>（{@link System#nanoTime()}）—— 它只关心差分。弹簧状态只用
+ * <b>运动时钟 τ</b>（{@link MotionClock}）—— 它必须和其他通道同一刻求值。混用会让偏移的
+ * 起跳时刻晚于求值时刻，弹簧被钳在 t=0，于是「明明在跑但画面上没有变化」。
+ *
+ * <h3>为什么改写要换副本</h3>
+ * {@code setMatrix} 的 {@code Matrix} 与 {@code float[]} 往往是调用方复用的对象。就地改会污染
+ * 它们，进而影响同一帧里别人的写入。所以这里一律产出新对象。
  */
 public final class LayerWatch {
 
-    /** 一段修正的延迟起跳信息。 */
+    /** 一段等待「新曲线第一个值」的延迟起跳。 */
     private static final class Pending {
         long layerId;
-        long releaseNanos;
+        long releaseReal;
         double vPreX;
         double vPreY;
         double vPreScale;
@@ -50,181 +56,255 @@ public final class LayerWatch {
         float scale = 1f;
         float alpha = 1f;
         boolean hasWrite;
-        long lastWriteNanos;
-        long lastFrameNanos;
+        long lastWriteReal;
         int writesInFrame;
         int recentWrites;
         long recentWindowStart;
+        long lastScaleUpReal;
         final VelocityFit fitX = new VelocityFit();
         final VelocityFit fitY = new VelocityFit();
         final VelocityFit fitScale = new VelocityFit();
-        float prevX;
-        float prevY;
-        float prevScale;
-        long prevNanos;
+        long prevReal;
 
-        void sample(long now) {
-            if (prevNanos != 0 && now > prevNanos) {
-                fitX.add(now, x);
-                fitY.add(now, y);
-                fitScale.add(now, scale);
-                fitX.trim(now);
-                fitY.trim(now);
-                fitScale.trim(now);
+        void sample(long real) {
+            if (prevReal != 0 && real > prevReal) {
+                fitX.add(real, x);
+                fitY.add(real, y);
+                fitScale.add(real, scale);
+                fitX.trim(real);
+                fitY.trim(real);
+                fitScale.trim(real);
             }
-            prevX = x;
-            prevY = y;
-            prevScale = scale;
-            prevNanos = now;
+            prevReal = real;
+        }
+
+        double vx() {
+            return fitX.count() >= 4 ? fitX.quadratic() : fitX.linear();
+        }
+
+        double vy() {
+            return fitY.count() >= 4 ? fitY.quadratic() : fitY.linear();
+        }
+
+        double vs() {
+            return fitScale.count() >= 4 ? fitScale.quadratic() : fitScale.linear();
         }
     }
 
-    private final Map<Long, Track> tracks = new HashMap<Long, Track>();
-    private final Additive offset = new Additive();
-    private final Pending pending = new Pending();
+    /** setMatrix 的改写结果。 */
+    public static final class Patch {
+        public float[] float9;
+        public Matrix matrix;
+    }
 
-    private final List<Long> scratch = new ArrayList<Long>();
+    private static final Patch NO_PATCH = new Patch();
+
+    private final Map<Long, Track> tracks = new HashMap<Long, Track>();
+    private final List<Long> recycle = new ArrayList<Long>();
+    private final Additive offset = new Additive();
+    private final Takeover takeover = new Takeover();
+    private final Pending pending = new Pending();
+    private final Patch patch = new Patch();
+
     private Prefs prefs;
-    private boolean takeover = true;
-    private boolean observing;
-    private long lastReleaseNanos;
+    private MotionSpec spec;
+    private boolean additiveOn = true;
+    private boolean takeoverOn;
+    private long lastReleaseTau;
     private int corrections;
+    private int takeovers;
 
     public void setPrefs(Prefs p) {
         this.prefs = p;
     }
 
+    public void setSpec(MotionSpec s) {
+        this.spec = s;
+    }
+
+    public void setAdditive(boolean on) {
+        this.additiveOn = on;
+    }
+
     public void setTakeover(boolean on) {
-        this.takeover = on;
-    }
-
-    public boolean takeover() {
-        return takeover;
-    }
-
-    public void setObserving(boolean on) {
-        this.observing = on;
-    }
-
-    public boolean observing() {
-        return observing;
+        this.takeoverOn = on;
     }
 
     public Additive offset() {
         return offset;
     }
 
+    public Takeover takeover() {
+        return takeover;
+    }
+
     public int corrections() {
         return corrections;
     }
 
-    // ---------------------------------------------------------------- 观测
-
-    /** setMatrix 被调用：{@code float9} 可能是 null（此时用 Matrix 本体）。 */
-    public void onMatrix(long layerId, Matrix matrix, float[] float9, long now) {
-        Track t = track(layerId, now);
-        if (float9 != null && float9.length >= 9) {
-            t.scale = float9[0];
-            t.x = float9[2];
-            t.y = float9[5];
-        } else if (matrix != null) {
-            float[] v = new float[9];
-            matrix.getValues(v);
-            t.scale = v[0];
-            t.x = v[2];
-            t.y = v[5];
-        }
-        t.hasWrite = true;
-        t.writesInFrame++;
-        bumpRecent(t, now);
-        t.sample(now);
-        resolvePending(t, now);
+    public int takeovers() {
+        return takeovers;
     }
 
-    public void onPosition(long layerId, float x, float y, long now) {
-        Track t = track(layerId, now);
+    // ---------------------------------------------------------------- 观测
+
+    /** 读一个矩阵的 9 个分量。 */
+    private static void values(Matrix m, float[] out) {
+        if (m != null) {
+            m.getValues(out);
+        }
+    }
+
+    public void onMatrix(long id, Matrix matrix, float[] float9, long real) {
+        Track t = track(id, real);
+        float[] v = new float[9];
+        if (float9 != null && float9.length >= 9) {
+            System.arraycopy(float9, 0, v, 0, 9);
+        } else {
+            values(matrix, v);
+        }
+        float prevScale = t.scale;
+        t.scale = v[0];
+        t.x = v[2];
+        t.y = v[5];
+        t.hasWrite = true;
+        t.lastWriteReal = real;
+        if (t.scale > prevScale + 0.002f) {
+            t.lastScaleUpReal = real;
+        }
+        t.writesInFrame++;
+        bumpRecent(t, real);
+        t.sample(real);
+    }
+
+    public void onPosition(long id, float x, float y, long real) {
+        Track t = track(id, real);
         t.x = x;
         t.y = y;
         t.hasWrite = true;
+        t.lastWriteReal = real;
         t.writesInFrame++;
-        bumpRecent(t, now);
-        t.sample(now);
-        resolvePending(t, now);
+        bumpRecent(t, real);
+        t.sample(real);
     }
 
-    public void onAlpha(long layerId, float a, long now) {
-        Track t = track(layerId, now);
+    public void onAlpha(long id, float a, long real) {
+        Track t = track(id, real);
         t.alpha = a;
         t.hasWrite = true;
+        t.lastWriteReal = real;
         t.writesInFrame++;
-        bumpRecent(t, now);
+        bumpRecent(t, real);
     }
 
-    private void bumpRecent(Track t, long now) {
-        if (now - t.recentWindowStart > 100_000_000L) {
-            t.recentWindowStart = now;
+    private void bumpRecent(Track t, long real) {
+        if (real - t.recentWindowStart > 100_000_000L) {
+            t.recentWindowStart = real;
             t.recentWrites = 0;
         }
         t.recentWrites++;
     }
 
-    private Track track(long id, long now) {
+    private Track track(long id, long real) {
         Track t = tracks.get(id);
         if (t == null) {
             t = new Track();
             t.id = id;
-            t.recentWindowStart = now;
+            t.recentWindowStart = real;
             tracks.put(id, t);
+            HLog.v("新图层 #" + id);
         }
         return t;
     }
 
     // ---------------------------------------------------------------- 改写
 
-    /**
-     * 把偏移叠到系统写下的矩阵上。返回 true 表示已经改过 {@code float9}。
-     *
-     * <p>顺序要紧：{@code out = m ∘ offset}，即先按系统的缩放/平移，再叠加我们的偏移。
-     */
-    public boolean applyMatrix(long layerId, float[] float9, Matrix matrix) {
-        if (!takeover || !offset.active() || layerId == 0) {
-            return false;
+    /** 改写 setMatrix 的参数。返回 null 表示不动。 */
+    public Patch patchMatrix(long id, Matrix matrix, float[] float9, long tau) {
+        Track t = tracks.get(id);
+        if (t == null) {
+            return null;
+        }
+        // 接管优先：整段矩阵由我们给。
+        if (takeover.isFor(id)) {
+            takeover.evaluate(tau);
+            float s = takeover.scaleValue();
+            float x = takeover.txValue();
+            float y = takeover.tyValue();
+            if (float9 != null && float9.length >= 9) {
+                float[] copy = float9.clone();
+                copy[0] = s;
+                copy[2] = x;
+                copy[4] = s;
+                copy[5] = y;
+                patch.float9 = copy;
+                patch.matrix = null;
+                return patch;
+            }
+            float[] v = new float[9];
+            values(matrix, v);
+            v[0] = s;
+            v[2] = x;
+            v[4] = s;
+            v[5] = y;
+            Matrix m = new Matrix();
+            m.setValues(v);
+            patch.matrix = m;
+            patch.float9 = null;
+            return patch;
+        }
+
+        if (!additiveOn || !offset.active()) {
+            return null;
         }
         float dx = offset.dx();
         float dy = offset.dy();
         float sx = offset.scaleX();
         float sy = offset.scaleY();
-        if (Math.abs(dx) < 0.01f && Math.abs(dy) < 0.01f
+        if (Math.abs(dx) < 0.02f && Math.abs(dy) < 0.02f
                 && Math.abs(sx - 1f) < 1e-4f && Math.abs(sy - 1f) < 1e-4f) {
-            return false;
+            return null;
         }
         if (float9 != null && float9.length >= 9) {
-            float9[0] *= sx;
-            float9[4] *= sy;
-            float9[2] += dx;
-            float9[5] += dy;
+            float[] copy = float9.clone();
+            copy[0] *= sx;
+            copy[4] *= sy;
+            copy[2] += dx;
+            copy[5] += dy;
+            patch.float9 = copy;
+            patch.matrix = null;
+            return patch;
         }
-        if (matrix != null) {
-            matrix.postTranslate(dx, dy);
-            matrix.postScale(sx, sy);
-        }
-        return true;
+        float[] v = new float[9];
+        values(matrix, v);
+        v[0] *= sx;
+        v[4] *= sy;
+        v[2] += dx;
+        v[5] += dy;
+        Matrix m = new Matrix();
+        m.setValues(v);
+        patch.matrix = m;
+        patch.float9 = null;
+        return patch;
     }
 
-    public float[] applyPosition(float x, float y) {
-        if (!takeover || !offset.active()) {
+    public float[] patchPosition(float x, float y) {
+        if (takeover.active()) {
+            return new float[]{takeover.txValue(), takeover.tyValue()};
+        }
+        if (!additiveOn || !offset.active()) {
             return null;
         }
         float dx = offset.dx();
         float dy = offset.dy();
-        if (Math.abs(dx) < 0.01f && Math.abs(dy) < 0.01f) {
+        if (Math.abs(dx) < 0.02f && Math.abs(dy) < 0.02f) {
             return null;
         }
         return new float[]{x + dx, y + dy};
     }
 
-    public float applyAlpha(float a) {
-        if (!takeover || !offset.active()) {
+    public float patchAlpha(float a) {
+        if (!additiveOn || !offset.active()) {
             return a;
         }
         float v = a * offset.alphaMul();
@@ -234,47 +314,76 @@ public final class LayerWatch {
     // ---------------------------------------------------------------- 松手
 
     /**
-     * 手指抬起。挑出「正在动的那一个图层」，把它的速度记下来，等下一帧系统写下新曲线的第一个值
+     * 手指抬起：挑出「正在动的那一个图层」，记下它的速度，等下一帧系统写下新曲线的第一个值
      * 再起跳。
+     *
+     * <p>v_后(0) 没法在松手那一瞬间观测到（那是下一帧才写出来的），所以延迟一帧：
+     * 用差分求出新曲线的初速度，再算 Δv。误差因此只落在一帧上，而不是整段飞行。
      */
-    public void onRelease(long now) {
-        if (!takeover) {
-            return;
-        }
-        Track hot = hottest(now);
+    public void onRelease(long real, long tau) {
+        Track hot = hottest(real);
+        lastReleaseTau = tau;
         if (hot == null) {
             pending.valid = false;
             HLog.v("松手：没有正在动的图层，不介入");
             return;
         }
-        double vx = hot.fitX.count() >= 4 ? hot.fitX.quadratic() : hot.fitX.linear();
-        double vy = hot.fitY.count() >= 4 ? hot.fitY.quadratic() : hot.fitY.linear();
-        double vs = hot.fitScale.count() >= 4 ? hot.fitScale.quadratic() : hot.fitScale.linear();
+        double vx = hot.vx();
+        double vy = hot.vy();
+        double vs = hot.vs();
         pending.layerId = hot.id;
-        pending.releaseNanos = now;
+        pending.releaseReal = real;
         pending.vPreX = vx;
         pending.vPreY = vy;
         pending.vPreScale = vs;
         pending.m0x = hot.x;
         pending.m0y = hot.y;
         pending.m0scale = hot.scale;
-        pending.valid = Math.abs(vx) > 60 || Math.abs(vy) > 60 || Math.abs(vs) > 0.02;
-        lastReleaseNanos = now;
-        HLog.v(String.format("松手：layer=%d v=(%.0f, %.0f) px/s, vs=%.3f /s, m0=(%.1f, %.1f) s=%.3f",
+        // 阈值别定太高：一个缓慢的上滑也可能只有 200 px/s，那同样需要交接。
+        pending.valid = Math.abs(vx) > 40 || Math.abs(vy) > 40 || Math.abs(vs) > 0.01;
+        HLog.v(String.format("松手 layer=%d：v=(%.0f, %.0f) px/s, vs=%.3f/s, m=(%.1f, %.1f) s=%.3f",
                 hot.id, vx, vy, vs, hot.x, hot.y, hot.scale));
+
+        // 接管：打开应用时缩放朝 1 变化、终点已知（全屏）。
+        if (takeoverOn && vs > 0.02 && hot.scale < 0.995f) {
+            takeover.begin(hot.id, hot.scale, hot.x, hot.y, vs, vx, vy, tau, spec);
+            takeovers++;
+            pending.valid = false;
+        }
     }
 
-    /** 新曲线第一个值到了：算出它的初速度，确定 Δv，起跳。 */
-    private void resolvePending(Track t, long now) {
-        if (!pending.valid || t.id != pending.layerId) {
+    /** 新曲线的第一个值到了：算出它的初速度，确定 Δv，起跳。 */
+    public void resolvePending(long id, long real, long tau) {
+        if (!pending.valid || id != pending.layerId || takeover.active()) {
             return;
         }
-        long dt = now - pending.releaseNanos;
+        Track t = tracks.get(id);
+        if (t == null) {
+            pending.valid = false;
+            return;
+        }
+        long dt = real - pending.releaseReal;
         if (dt < 2_000_000L) {
-            return; // 同一帧内的另一次写入，还看不出新曲线的斜率
+            return; // 同一帧里的另一次写入，看不出新曲线的斜率
         }
         if (dt > 120_000_000L) {
-            pending.valid = false; // 太晚了，已经不是「新曲线」而是后续帧
+            pending.valid = false;
+            return;
+        }
+        // 新曲线的第一帧可能还写着原来的值（那一帧它还没起步）。这时候算出来的
+        // v_后 是 0，Δv 就等于整个松手速度 —— 再叠上去会变成双倍速度。
+        // 所以等它真的动了再算；等了超过两帧还没动，说明这段过渡根本没在我们管的
+        // 图层上，放弃。
+        double mdx = t.x - pending.m0x;
+        double mdy = t.y - pending.m0y;
+        double mds = t.scale - pending.m0scale;
+        boolean moved = Math.abs(mdx) > 0.5 || Math.abs(mdy) > 0.5 || Math.abs(mds) > 0.001;
+        if (!moved) {
+            if (dt < 34_000_000L) {
+                return;
+            }
+            pending.valid = false;
+            HLog.v("松手后系统两帧内没动这个图层，不介入");
             return;
         }
         double s = dt / 1e9;
@@ -284,35 +393,41 @@ public final class LayerWatch {
         double dvx = pending.vPreX - vRomX;
         double dvy = pending.vPreY - vRomY;
         double dvs = pending.vPreScale - vRomScale;
-
-        // 位移偏差本可以按 T95 准则由 Δv / 剩余距离 求出 response，但剩余距离要等系统
-        // 自己走完才知道；这里用设置里那个较短的 response（默认 280 ms）。它是误差项，
-        // 不该比主飞行还长，否则会和系统的曲线互相拉扯。
-        float response = prefs != null ? prefs.extraResponse() : 0.28f;
-        offset.tag("layer=" + t.id);
-        offset.begin(now, dvx, dvy, dvs, dvs, 0.0, response);
-        corrections++;
         pending.valid = false;
-        HLog.v(String.format("起跳：Δv=(%.0f, %.0f) px/s, Δs=%.3f /s, response=%.0f ms",
+
+        if (Math.abs(dvx) < 8 && Math.abs(dvy) < 8 && Math.abs(dvs) < 0.004) {
+            HLog.v("Δv 可以忽略（系统的曲线本来就跟手），不介入");
+            return;
+        }
+        float response = prefs != null ? prefs.extraResponse() : 0.28f;
+        offset.tag("layer=" + id);
+        offset.begin(tau, dvx, dvy, dvs, dvs, 0.0, response);
+        corrections++;
+        HLog.v(String.format("起跳 Δv=(%.0f, %.0f) px/s, Δs=%.3f/s, response=%.0f ms",
                 dvx, dvy, dvs, response * 1000));
     }
 
     /**
-     * 挑「正在动的那一个图层」：最近 100 ms 内写入最多、并且确实在变形或位移的那个。
+     * 「正在动的那一个图层」：最近 100 ms 内写入最多、并且确实在变形或位移的那个。
      * 不猜类名，只看写入行为。
      */
-    private Track hottest(long now) {
+    private Track hottest(long real) {
         Track best = null;
         int bestWrites = 0;
-        scratch.clear();
+        recycle.clear();
         for (Iterator<Map.Entry<Long, Track>> it = tracks.entrySet().iterator(); it.hasNext(); ) {
             Map.Entry<Long, Track> e = it.next();
             Track t = e.getValue();
-            if (now - t.lastWriteNanos > 200_000_000L) {
-                scratch.add(e.getKey()); // 一分钟没写过，回收
+            if (real - t.lastWriteReal > 400_000_000L) {
+                recycle.add(e.getKey());
                 continue;
             }
-            boolean moving = Math.abs(t.scale - 1f) > 0.005f
+            // 只有「刚刚写过」的才算：之前的 bug 是这个字段从没被赋值，
+            // 于是所有图层都被判为过期，松手时永远找不到目标。
+            if (real - t.lastWriteReal > 60_000_000L) {
+                continue;
+            }
+            boolean moving = Math.abs(t.scale - 1f) > 0.004f
                     || Math.abs(t.x) > 2f || Math.abs(t.y) > 2f;
             if (!moving) {
                 continue;
@@ -322,32 +437,40 @@ public final class LayerWatch {
                 best = t;
             }
         }
-        for (int i = 0; i < scratch.size(); i++) {
-            tracks.remove(scratch.get(i));
+        for (int i = 0; i < recycle.size(); i++) {
+            tracks.remove(recycle.get(i));
         }
         return bestWrites >= 2 ? best : null;
     }
 
-    /** 又按住了屏幕：系统重新接管，偏移快速让出。 */
-    public void onTouchDown(long now) {
+    /** 又按住屏幕：系统重新接管，偏移快速让出，接管立刻结束。 */
+    public void onTouchDown(long tau) {
         pending.valid = false;
+        if (takeover.active()) {
+            takeover.end("用户重新按住");
+        }
         if (offset.active()) {
-            offset.foldAway(now);
+            offset.foldAway(tau);
         }
     }
 
     // ---------------------------------------------------------------- 每帧
 
-    public void frame(long tauNanos) {
+    public void frame(long tau) {
+        if (takeover.active()) {
+            takeover.evaluate(tau);
+            if (takeover.settled()) {
+                takeover.end("到位");
+            }
+        }
         if (offset.active()) {
-            offset.evaluate(tauNanos);
+            offset.evaluate(tau);
             if (offset.isSettled() || offset.elapsedNanos() > 700_000_000L) {
-                HLog.v("修正结束：" + offset.elapsedNanos() / 1_000_000L + " ms");
+                HLog.v("修正结束 " + offset.elapsedNanos() / 1_000_000L + " ms");
                 offset.end();
             }
         }
-        for (Iterator<Track> it = tracks.values().iterator(); it.hasNext(); ) {
-            Track t = it.next();
+        for (Track t : tracks.values()) {
             t.writesInFrame = 0;
         }
     }
@@ -355,12 +478,18 @@ public final class LayerWatch {
     /** 诊断用的一行摘要。 */
     public String describe() {
         StringBuilder b = new StringBuilder();
-        b.append("图层 ").append(tracks.size()).append(" 个，修正 ").append(corrections).append(" 次");
+        b.append("图层 ").append(tracks.size())
+                .append("，修正 ").append(corrections).append(" 次")
+                .append("，接管 ").append(takeovers).append(" 次");
         if (offset.active()) {
-            b.append("，偏移 dx=").append(String.format("%.1f", offset.dx()))
+            b.append("｜偏移 dx=").append(String.format("%.1f", offset.dx()))
                     .append(" dy=").append(String.format("%.1f", offset.dy()))
                     .append(" s=").append(String.format("%.3f", offset.scaleX()))
-                    .append(" (").append(offset.elapsedNanos() / 1_000_000L).append("ms)");
+                    .append("（").append(offset.elapsedNanos() / 1_000_000L).append(" ms）");
+        }
+        if (takeover.active()) {
+            b.append("｜接管中 s=").append(String.format("%.3f", takeover.scaleValue()))
+                    .append("（").append(takeover.elapsedMs()).append(" ms）");
         }
         return b.toString();
     }

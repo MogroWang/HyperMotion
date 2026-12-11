@@ -105,11 +105,23 @@ jobs:
         run: |
           set -euo pipefail
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-          "$BT/apksigner" verify --print-certs out/HyperMotion.apk
-          "$BT/aapt2" dump badging out/HyperMotion.apk | head -3
-          # 桩绝不能进 APK —— 混进去运行时就会拿到空实现
-          if "$BT/dexdump" -f out/HyperMotion.apk | grep -q "Class descriptor.*de/robv"; then
-            echo "错误：编译期 Xposed 桩被打进了 APK" >&2
+          APK=out/HyperMotion.apk
+          "$BT/apksigner" verify --print-certs "$APK"
+          "$BT/aapt2" dump badging "$APK" | head -3
+          # API 102 的三件元数据必须都在，否则框架根本不会加载模块
+          for f in META-INF/xposed/module.prop META-INF/xposed/java_init.list META-INF/xposed/scope.list; do
+            unzip -p "$APK" "$f" >/dev/null || { echo "错误：缺 $f" >&2; exit 1; }
+          done
+          unzip -p "$APK" META-INF/xposed/module.prop | grep -q 'minApiVersion=102' \
+            || { echo "错误：module.prop 不是 API 102" >&2; exit 1; }
+          # 框架 API 只在编译期存在，编进 APK 会让运行时拿到假的实现
+          if "$BT/dexdump" -f "$APK" | grep "Class descriptor" | grep -q libxposed; then
+            echo "错误：libxposed API 被编进了 APK" >&2
+            exit 1
+          fi
+          # legacy 入口留着会让同时支持两套 API 的框架重复加载
+          if unzip -l "$APK" | grep -q 'assets/xposed_init'; then
+            echo "错误：assets/xposed_init 是 legacy 入口，不应存在" >&2
             exit 1
           fi
 

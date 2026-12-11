@@ -14,6 +14,14 @@
 
 模块运行时用 `ro.mi.os.version.name` 判断是不是 HyperOS，读不到时只记一行警告，不阻断。
 
+**框架要求**：libxposed **API 102**（`minApiVersion=102`）。入口在
+`META-INF/xposed/java_init.list`，元数据在 `module.prop`，作用域在 `scope.list`。
+只支持 legacy `de.robv` API 的旧 LSPosed 装不上这个模块 —— 要用 LSPosed 2 或 Vector。
+
+**框架要求**：libxposed **API 102**（`minApiVersion=102`）。入口在
+`META-INF/xposed/java_init.list`，元数据在 `module.prop`，作用域在 `scope.list`。
+只支持 legacy `de.robv` API 的旧 LSPosed 装不上这个模块 —— 要用 LSPosed 2 或 Vector。
+
 ## 二、有实证的部分
 
 来源：社区对小米 14 官方全量包 `OS3.0.307.0.WNCCNXM`（Android 16）的反编译 + 交叉验证。
@@ -59,6 +67,34 @@ com.miui.home.common.utils.AnimUtils / com.miui.home.launcher.Utilities
 
 代价写在 README 的「限制」里：一次只能修一段、用户中途再按住时要快速让出。
 
+## 四·五、作用域怎么写
+
+API 102 里，system_server 的正确写法是**虚拟包名 `system`**，不是 `android`
+（`android` 只覆盖它那些 `android:process=":ui"` 的组件）。这一版不需要 system_server，
+所以 `scope.list` 只有两个包：
+
+```
+com.miui.home
+com.android.systemui
+```
+
+要加 system_server 时，往 `scope.list` 加一行 `system`，并在
+`Module.onSystemServerStarting` 里做事 —— 那里出问题要重启整机，慎用。
+
+## 四·五、作用域怎么写
+
+API 102 里，system_server 的正确写法是**虚拟包名 `system`**，不是 `android`
+（`android` 只覆盖它那些 `android:process=":ui"` 的组件）。这一版不需要 system_server，
+所以 `scope.list` 只有两个包：
+
+```
+com.miui.home
+com.android.systemui
+```
+
+要加 system_server 时，往 `scope.list` 加一行 `system`，并在
+`Module.onSystemServerStarting` 里做事 —— 那里出问题要重启整机，慎用。
+
 ## 五、拿到新固件时的排查顺序
 
 ```sh
@@ -87,6 +123,50 @@ adb pull /data/local/tmp/gfx.trace
 
 如果第 4 步的 `Δv` 一直是 0 附近，说明系统的曲线本来就跟手 —— 那这台机器不需要修，
 把「加法偏移」关掉即可。
+
+### 「开了没效果」怎么定位
+
+先看日志里有没有这三行，缺哪一行就往下查：
+
+| 日志 | 说明 | 缺了意味着 |
+|---|---|---|
+| `装入 com.miui.home（HyperOS …）` | 框架把模块注入了主进程 | 作用域没勾对 / 没重启桌面 / 框架不支持 API 102 |
+| `已挂 Transaction.setMatrix` | 真正干活的 hook 装上了 | 这个固件的窗口过渡不走 `setMatrix`，看 `setPosition` 那行 |
+| `松手 layer=… v=(…) px/s` | 松手时找到了「正在动的图层」 | 见下 |
+
+`松手` 那行出现之后，紧跟着应该是两种之一：
+
+- `起跳 Δv=(…) px/s` —— 正常，偏移开始工作。
+- `Δv 可以忽略` —— 系统的曲线本来就带着手指的速度，没有可修的东西。
+- `松手：没有正在动的图层，不介入` —— 说明过渡不是由这份代码能看到的写入驱动的：
+  可能窗口过渡跑在 system_server（那就得把 `system` 放进 scope 并在那边挂同样的 hook），
+  也可能这个固件用的是 `setPosition` 之外的路径。
+
+这三条判据取代了 1.0.0 里「看起来什么都没发生」的沉默 —— 那时候有三个 bug
+（`lastWriteNanos` 从未赋值、两套时间基混用、矩阵复合顺序错）让整条链根本跑不到这里，
+细节见 CHANGELOG 的 1.1.0。
+
+### 「开了没效果」怎么定位
+
+先看日志里有没有这三行，缺哪一行就往下查：
+
+| 日志 | 说明 | 缺了意味着 |
+|---|---|---|
+| `装入 com.miui.home（HyperOS …）` | 框架把模块注入了主进程 | 作用域没勾对 / 没重启桌面 / 框架不支持 API 102 |
+| `已挂 Transaction.setMatrix` | 真正干活的 hook 装上了 | 这个固件的窗口过渡不走 `setMatrix`，看 `setPosition` 那行 |
+| `松手 layer=… v=(…) px/s` | 松手时找到了「正在动的图层」 | 见下 |
+
+`松手` 那行出现之后，紧跟着应该是两种之一：
+
+- `起跳 Δv=(…) px/s` —— 正常，偏移开始工作。
+- `Δv 可以忽略` —— 系统的曲线本来就带着手指的速度，没有可修的东西。
+- `松手：没有正在动的图层，不介入` —— 说明过渡不是由这份代码能看到的写入驱动的：
+  可能窗口过渡跑在 system_server（那就得把 `system` 放进 scope 并在那边挂同样的 hook），
+  也可能这个固件用的是 `setPosition` 之外的路径。
+
+这三条判据取代了 1.0.0 里「看起来什么都没发生」的沉默 —— 那时候有三个 bug
+（`lastWriteNanos` 从未赋值、两套时间基混用、矩阵复合顺序错）让整条链根本跑不到这里，
+细节见 CHANGELOG 的 1.1.0。
 
 ## 六、要接结构化接管时
 

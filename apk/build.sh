@@ -14,14 +14,16 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 SRC="$HERE/src"
-STUBS="$HERE/stubs"
+LIBS="$HERE/libs"
+LIBX="$LIBS/libxposed-api-102.jar"
+RES="$HERE/src/resources"
 OUT="$ROOT/out"
 WORK="$OUT/build"
 MIN_SDK=34
 TARGET_SDK=36
 # 版本号可被环境变量覆盖，CI 里按 tag 注入（v1.2.3 → 1.2.3）
-VERSION_NAME="${HYPERMOTION_VERSION:-1.0.0}"
-VERSION_CODE="${HYPERMOTION_VERSION_CODE:-1}"
+VERSION_NAME="${HYPERMOTION_VERSION:-1.1.0}"
+VERSION_CODE="${HYPERMOTION_VERSION_CODE:-110}"
 
 # ---------------------------------------------------------------- 环境
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
@@ -46,21 +48,14 @@ echo "工具  $BT"
 
 # ---------------------------------------------------------------- 清理
 rm -rf "$WORK"
-mkdir -p "$WORK/res" "$WORK/gen" "$WORK/classes" "$WORK/stubs" "$WORK/dex"
+mkdir -p "$WORK/res" "$WORK/gen" "$WORK/classes" "$WORK/dex"
 
-# ---------------------------------------------------------------- 1. 编译期桩
-# 只用来让模块代码对着 legacy Xposed API 编译；这些 .class 绝不进 APK ——
-# 运行时由 LSPosed / Vector 在模块的父 classloader 里提供真身。
-echo "[1/6] 编译 Xposed 桩"
-# 路径里可能有空格（"Vibe Coding 项目"），所以源文件列表一律走 NUL 分隔，不用 $(find)。
-find "$STUBS" -name '*.java' -print0 > "$WORK/stubs.list"
-xargs -0 javac -nowarn --release 8 -cp "$AJAR" -d "$WORK/stubs" < "$WORK/stubs.list"
-
+# ---------------------------------------------------------------- 1. 资源
 # ---------------------------------------------------------------- 2. 资源
-echo "[2/6] aapt2 编译资源"
+echo "[1/5] aapt2 编译资源"
 "$AAPT2" compile --dir "$SRC/res" -o "$WORK/res.zip"
 
-echo "[3/6] aapt2 链接"
+echo "[2/5] aapt2 链接"
 "$AAPT2" link \
   -o "$WORK/base.apk" \
   -I "$AJAR" \
@@ -75,29 +70,47 @@ echo "[3/6] aapt2 链接"
   --auto-add-overlay
 
 # ---------------------------------------------------------------- 3. Java
-echo "[4/6] 编译 Java"
+echo "[3/5] 编译 Java"
 find "$SRC/java" -name '*.java' -print0 > "$WORK/java.list"
+# libxposed 的 API 只在编译期需要：运行时由框架提供。
 xargs -0 javac -nowarn --release 8 \
-  -cp "$AJAR:$WORK/stubs" \
+  -cp "$AJAR:$LIBX" \
   -d "$WORK/classes" < "$WORK/java.list"
 
-# 防御：桩绝不能被打进 APK。一旦混进去，运行时就会拿到我们自己的空实现而不是真的 Xposed。
-if find "$WORK/classes/de" -name '*.class' 2>/dev/null | grep -q .; then
-  echo "错误：编译期桩进了 APK，检查 classpath 顺序" >&2
+# 防御：框架 API 与框架类绝不能被打进 APK。
+if find "$WORK/classes" -path '*io/github/libxposed*' -name '*.class' 2>/dev/null | grep -q .; then
+  echo "错误：libxposed API 被编进了 APK（应当是 compileOnly）" >&2
   exit 1
 fi
 
 # ---------------------------------------------------------------- 4. dex
-echo "[5/6] d8"
+echo "[4/5] d8"
 find "$WORK/classes" -name '*.class' -print0 > "$WORK/class.list"
-xargs -0 "$D8" --release --min-api "$MIN_SDK" --lib "$AJAR" \
+xargs -0 "$D8" --release --min-api "$MIN_SDK" \
+  --lib "$AJAR" --lib "$LIBX" \
   --output "$WORK/dex" < "$WORK/class.list"
 
 # ---------------------------------------------------------------- 5. 打包
-echo "[6/6] 打包与签名"
+echo "[5/5] 打包与签名"
 UNSIGNED="$WORK/unsigned.apk"
 cp "$WORK/base.apk" "$UNSIGNED"
 (cd "$WORK/dex" && zip -q -X "$UNSIGNED" classes*.dex)
+# API 102 的元数据必须落在 APK 根的 META-INF/xposed/ 下：java_init.list 是入口，
+# scope.list 是作用域，module.prop 是版本与兼容性。aapt2 不认识它们，只能手动放。
+if [ -d "$RES/META-INF" ]; then
+  (cd "$RES" && zip -q -X -r "$UNSIGNED" META-INF)
+else
+  echo "错误：缺 $RES/META-INF/xposed/，模块不会被框架识别" >&2
+  exit 1
+fi
+# API 102 的元数据必须落在 APK 根的 META-INF/xposed/ 下：java_init.list 是入口，
+# scope.list 是作用域，module.prop 是版本与兼容性。aapt2 不认识它们，只能手动放。
+if [ -d "$RES/META-INF" ]; then
+  (cd "$RES" && zip -q -X -r "$UNSIGNED" META-INF)
+else
+  echo "错误：缺 $RES/META-INF/xposed/，模块不会被框架识别" >&2
+  exit 1
+fi
 
 ALIGNED="$WORK/aligned.apk"
 "$ZIPALIGN" -f -p 4 "$UNSIGNED" "$ALIGNED"

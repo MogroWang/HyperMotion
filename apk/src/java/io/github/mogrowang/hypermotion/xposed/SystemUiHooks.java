@@ -1,39 +1,33 @@
 package io.github.mogrowang.hypermotion.xposed;
 
 import android.view.MotionEvent;
-import android.view.View;
 
-import de.robv.android.xposed.XC_MethodHook;
+import io.github.libxposed.api.XposedInterface;
 import io.github.mogrowang.hypermotion.rt.HLog;
 import io.github.mogrowang.hypermotion.rt.MotionRuntime;
 
 /**
  * SystemUI 进程里的 hook。
  *
- * <p>这一版只做两件事：把触摸时间戳也收一份（SystemUI 有时先拿到手势），以及确认注入存活。
- * 导航条与手势条的位移通道（{@code sysui.handleY} / {@code sysui.navBarY}）在引擎里已经就位，
- * 但把它们接到 HyperOS 3 的具体实现上需要先看到那台机器的类名，见 docs/HYPEROS3.md。
- *
- * <p>刻意不在这里改任何东西：SystemUI 崩掉的代价比桌面上大得多。
+ * <p>只做两件事：把触摸时间戳也收一份（SystemUI 有时先拿到手势），以及确认注入存活。
+ * 刻意不在这里改任何东西 —— SystemUI 崩掉的代价比桌面上大得多。
  */
 public final class SystemUiHooks {
 
     private SystemUiHooks() {
     }
 
-    public static void install(HookEngine engine, final MotionRuntime rt, Targets targets,
-                               ClassLoader loader) {
-        // 存活探针：SystemUI 的小窗避让类（HyperOS 3 实证）。
-        if (targets.clazz("SystemUI 小窗避让") != null) {
+    public static void install(Hooks hooks, Targets targets, ClassLoader loader) {
+        final MotionRuntime rt = MotionRuntime.get();
+        if (targets != null && targets.clazz("SystemUI 小窗避让") != null) {
             HLog.i("SystemUI 侧解析成功，注入存活");
         }
-
-        engine.hookMethod("android.view.View", "dispatchTouchEvent",
-                new Object[]{MotionEvent.class}, "SystemUI.View.dispatchTouchEvent",
-                new HookEngine.HookBody() {
+        hooks.hookMethod("android.view.View", ClassLoader.getSystemClassLoader(),
+                "dispatchTouchEvent", new Class<?>[]{MotionEvent.class}, "view.touch",
+                "SystemUI.View.dispatchTouchEvent", new Hooks.Body() {
                     @Override
-                    protected void onBefore(XC_MethodHook.MethodHookParam param) {
-                        Object e = param.args[0];
+                    public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                        Object e = chain.getArg(0);
                         if (e instanceof MotionEvent) {
                             MotionEvent ev = (MotionEvent) e;
                             int act = ev.getActionMasked();
@@ -41,7 +35,8 @@ public final class SystemUiHooks {
                                 rt.touch().feed(ev, System.nanoTime());
                             }
                         }
+                        return chain.proceed();
                     }
-                }, View.class.getClassLoader());
+                });
     }
 }

@@ -1,28 +1,39 @@
 package io.github.mogrowang.hypermotion.rt;
 
+import android.util.Log;
+
 import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.Date;
 import java.util.Locale;
 
 /**
- * 日志：一条去 logcat（tag {@code HyperMotion}），一条留在环形缓冲里，供设置界面的
- * 「诊断」页读出来 —— 手机上的问题没法接 adb 时，只能靠这条路径。
+ * 日志：一条走框架的 {@code log()}（进 LSPosed / Vector 的日志页），一条留在环形缓冲里。
  *
- * <p>Xposed 的 {@code XposedBridge.log} 用反射调用：这个类在模块自己的进程（设置界面）里
- * 也会被用到，那里没有 XposedBridge。
+ * <p>模块代码在设置界面进程里也会用到这个类，那里没有框架，所以 logger 是可选的：
+ * 没 attach 就只写 logcat。
  */
 public final class HLog {
 
     public static final String TAG = "HyperMotion";
 
-    private static final int CAPACITY = 400;
+    private static final int CAPACITY = 500;
     private static final ArrayDeque<String> RING = new ArrayDeque<String>(CAPACITY);
     private static final SimpleDateFormat TIME = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
+
+    /** 框架提供的日志出口。 */
+    public interface Sink {
+        void log(int priority, String tag, String msg, Throwable tr);
+    }
+
+    private static volatile Sink sink;
     private static volatile boolean verbose;
-    private static volatile boolean logcat = true;
 
     private HLog() {
+    }
+
+    public static void attach(Sink s) {
+        sink = s;
     }
 
     public static void setVerbose(boolean v) {
@@ -40,6 +51,18 @@ public final class HLog {
     }
 
     public static void i(String msg) {
+        write(Log.INFO, msg, null);
+    }
+
+    public static void w(String msg) {
+        write(Log.WARN, msg, null);
+    }
+
+    public static void e(String msg, Throwable t) {
+        write(Log.ERROR, msg, t);
+    }
+
+    private static void write(int priority, String msg, Throwable t) {
         String line = TIME.format(new Date()) + " " + msg;
         synchronized (RING) {
             RING.addLast(line);
@@ -47,16 +70,18 @@ public final class HLog {
                 RING.removeFirst();
             }
         }
-        emit(line);
-    }
-
-    public static void w(String msg) {
-        i("W " + msg);
-    }
-
-    public static void e(String msg, Throwable t) {
-        i("E " + msg + (t == null ? "" : ": " + t.getClass().getSimpleName() + " "
-                + String.valueOf(t.getMessage())));
+        try {
+            Log.println(priority, TAG, t == null ? line : line + "\n" + Log.getStackTraceString(t));
+        } catch (Throwable ignored) {
+            // 有些进程里 Log 不可用，别为了日志把功能弄崩。
+        }
+        Sink s = sink;
+        if (s != null) {
+            try {
+                s.log(priority, TAG, line, t);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     /** 最近的日志，新的在后。 */
@@ -64,8 +89,8 @@ public final class HLog {
         synchronized (RING) {
             int n = Math.min(max, RING.size());
             String[] out = new String[n];
-            int i = 0;
             int skip = RING.size() - n;
+            int i = 0;
             for (String s : RING) {
                 if (skip-- > 0) {
                     continue;
@@ -79,22 +104,6 @@ public final class HLog {
     public static void clear() {
         synchronized (RING) {
             RING.clear();
-        }
-    }
-
-    private static void emit(String line) {
-        if (logcat) {
-            try {
-                android.util.Log.i(TAG, line);
-            } catch (Throwable ignored) {
-                // 极少数环境里 Log 不可用，别为了日志把功能弄崩。
-            }
-        }
-        try {
-            Class<?> bridge = Class.forName("de.robv.android.xposed.XposedBridge");
-            bridge.getMethod("log", String.class).invoke(null, TAG + ": " + line);
-        } catch (Throwable ignored) {
-            // 不在注入环境里（设置界面进程），只留环形缓冲。
         }
     }
 }

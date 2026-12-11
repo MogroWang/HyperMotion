@@ -1,0 +1,5 @@
+# libxposed 模块元数据（Java Properties 格式）
+minApiVersion=102
+targetApiVersion=102
+# 作用域固定：用户不该在范围外的应用上启用它
+staticScope=true

@@ -40,8 +40,17 @@
 ./apk/build.sh                # 出 out/HyperMotion.apk（只需 Android SDK，不需要 Gradle）
 ```
 
-改完必跑这两条。`apk/build.sh` 里有一步防御：如果编译期 Xposed 桩被打进了 APK，直接失败 ——
-那是运行时最隐蔽的一种崩法。
+改完必跑这两条。`apk/build.sh` 里有防御：libxposed API 只在编译期存在，一旦被编进 APK 直接失败；
+`META-INF/xposed/` 三件元数据缺任何一个也失败 —— 那两件事都会让模块「装上了但完全不加载」，
+而且没有任何报错。
+
+**只用 API 102。** 入口在 `Module extends XposedModule`，元数据在
+`apk/src/resources/META-INF/xposed/`。不要加 `assets/xposed_init` —— 那是 legacy 入口，
+留着会让同时支持两套 API 的框架重复加载。
+
+**时间基只有两个，别混。** 速度拟合用 `System.nanoTime()`（只关心差分），弹簧状态用
+`MotionRuntime.tau()`（必须和别的通道同一刻）。混用会让 `Spring.evaluate` 把 t 钳到 0，
+偏移永远是 0 —— 1.0.0 就是这么坏的，见 CHANGELOG。
 
 ## 四、风格
 
