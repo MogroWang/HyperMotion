@@ -22,7 +22,7 @@ WORK="$OUT/build"
 MIN_SDK=34
 TARGET_SDK=36
 # 版本号可被环境变量覆盖，CI 里按 tag 注入（v1.2.3 → 1.2.3）
-VERSION_NAME="${HYPERMOTION_VERSION:-1.3.0}"
+VERSION_NAME="${HYPERMOTION_VERSION:-1.4.0}"
 # versionCode 由版本名算出来，算法与 .github/workflows/build.yml 里那段完全一样（1.2.3 → 10203）。
 # 以前这里写死 121、CI 算 10201，两边打出来的包 versionCode 差两个数量级 —— 装了 Release 的包
 # 再装本地包会被当成降级。签名固定之后这就是唯一还会挡住覆盖安装的东西。

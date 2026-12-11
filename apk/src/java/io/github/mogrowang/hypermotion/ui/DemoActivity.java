@@ -28,6 +28,7 @@ public final class DemoActivity extends Activity {
 
     private M3 m;
     private DemoView view;
+    private android.widget.TextView[] modeChips;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -92,30 +93,78 @@ public final class DemoActivity extends Activity {
         root.setBackgroundColor(0xFF131317);
 
         view = new DemoView(this, m);
+        // 用户直接碰画面也会切到实操：模式按钮要跟着变，不能两处说法不一。
+        view.onManual = new Runnable() {
+            public void run() {
+                select(0);
+            }
+        };
         root.addView(view, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // ---- 模式：自己上手 / 预设情境
         HorizontalScrollView chips = new HorizontalScrollView(this);
         chips.setHorizontalScrollBarEnabled(false);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(m.dp(12), m.dp(10), m.dp(12), m.dp(10));
+        row.setPadding(m.dp(12), m.dp(10), m.dp(12), m.dp(6));
+        // 第一个是「自己上手」：手指真的去拖。后面是文章里的八个情境，手指是脚本。
+        modeChips = new android.widget.TextView[DemoView.NAMES.length + 1];
+        modeChips[0] = chip("自己上手", false);
+        modeChips[0].setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                guard("切到自己上手", new Runnable() {
+                    public void run() {
+                        view.playManual();
+                        select(0);
+                    }
+                });
+            }
+        });
+        row.addView(modeChips[0]);
         for (int i = 0; i < DemoView.NAMES.length; i++) {
             final int idx = i;
-            View c = chip(DemoView.NAMES[i], false);
-            c.setOnClickListener(new View.OnClickListener() {
+            modeChips[i + 1] = chip(DemoView.NAMES[i], false);
+            modeChips[i + 1].setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
                     guard("切换情境", new Runnable() {
                         public void run() {
                             view.play(idx);
+                            select(idx + 1);
                         }
                     });
                 }
             });
-            row.addView(c);
+            row.addView(modeChips[i + 1]);
         }
         chips.addView(row);
         root.addView(chips);
+        select(1);
+
+        android.widget.TextView hint = m.body("预设情境用脚本的手指（文章就是这么做的：真实触摸采样太稀，"
+                + "速度不可控）。想自己试就点「自己上手」，或者直接碰画面 —— "
+                + "点图标打开、按住拖动关闭、飞行途中再按住就是打断。");
+        hint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
+        hint.setPadding(m.dp(16), 0, m.dp(16), m.dp(4));
+        root.addView(hint);
+
+        // ---- 两个最常调的量：速度与跟手强度（与设置页里的基础设置是同一个量）
+        LinearLayout sliders = new LinearLayout(this);
+        sliders.setOrientation(LinearLayout.HORIZONTAL);
+        sliders.setPadding(m.dp(12), 0, m.dp(12), 0);
+        sliders.addView(m.slider("速度", null, 1f, 0.6f, 1.6f, "×", 100f, new M3.FloatC() {
+            public void onChanged(float v) {
+                view.setSpeed(v);
+            }
+        }), new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        sliders.addView(m.slider("跟手", null, 1f, 0f, 1.5f, "%", 100f, new M3.FloatC() {
+            public void onChanged(float v) {
+                view.setGain(v);
+            }
+        }), new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        root.addView(sliders);
 
         LinearLayout toggles = new LinearLayout(this);
         toggles.setOrientation(LinearLayout.HORIZONTAL);
@@ -128,6 +177,11 @@ public final class DemoActivity extends Activity {
         addToggle(toggles, "显示每一条", new Runnable() {
             public void run() {
                 view.toggleRows();
+            }
+        });
+        addToggle(toggles, "变形", new Runnable() {
+            public void run() {
+                view.toggleGenie();
             }
         });
         addToggle(toggles, "滞回", new Runnable() {
@@ -145,7 +199,7 @@ public final class DemoActivity extends Activity {
                 view.cycleHandoff();
             }
         });
-        // 五个开关在窄屏上放不下：包一层横向滚动，别让最后一个被裁掉。
+        // 六个开关在窄屏上放不下：包一层横向滚动，别让最后一个被裁掉。
         HorizontalScrollView toggleScroll = new HorizontalScrollView(this);
         toggleScroll.setHorizontalScrollBarEnabled(false);
         toggleScroll.addView(toggles);
@@ -154,7 +208,19 @@ public final class DemoActivity extends Activity {
         return root;
     }
 
-    private View chip(String s, boolean on) {
+    /** 高亮当前模式：0 是「自己上手」，1.. 是预设情境。 */
+    private void select(int index) {
+        if (modeChips == null) {
+            return;
+        }
+        for (int i = 0; i < modeChips.length; i++) {
+            boolean on = i == index;
+            modeChips[i].setTextColor(on ? 0xFF131317 : 0xFFFFFFFF);
+            modeChips[i].setBackgroundColor(on ? 0xFFFFFFFF : 0xFF26262C);
+        }
+    }
+
+    private android.widget.TextView chip(String s, boolean on) {
         android.widget.TextView t = new android.widget.TextView(this);
         t.setText(s);
         t.setTextSize(13);

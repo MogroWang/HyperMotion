@@ -16,6 +16,7 @@ import io.github.mogrowang.hypermotion.core.Arbiter;
 import io.github.mogrowang.hypermotion.core.Channel;
 import io.github.mogrowang.hypermotion.core.Facts;
 import io.github.mogrowang.hypermotion.core.Genie;
+import io.github.mogrowang.hypermotion.core.GestureProgress;
 import io.github.mogrowang.hypermotion.core.Hysteresis;
 import io.github.mogrowang.hypermotion.core.MotionSpec;
 import io.github.mogrowang.hypermotion.core.Rect;
@@ -98,7 +99,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
 
     // ---- 引擎
     private final MotionSpec spec = new MotionSpec();
-    private final WindowMotion.Params params;
+    private WindowMotion.Params params;
     private final Channel scaleCh = new Channel("launcher.scale");
     private final Channel blurCh = new Channel("launcher.blur");
     private final Channel iconCh = new Channel("icon.alpha");
@@ -159,10 +160,30 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
     private String failure;
     private boolean scheduled;
 
+    // ---- 1.4.0：自己上手
+    /** 手指真的在拖：脚本停掉，窗口由用户驱动。 */
+    private boolean manual;
+    /** 整体速度倍率（作用在四根 response 上）与跟手强度（交给弹簧的初速度比例）。 */
+    private float speed = 1f;
+    private float gain = 1f;
+    private boolean genieOn = true;
+    private float downX;
+    private float downY;
+    private boolean grabbed;
+    private int pendingIcon = -1;
+    private float slop;
+    /** 飞行途中被抓住的次数 —— 「可打断」这件事的计数。 */
+    private int interrupts;
+    private double lastFingerV;
+    private double lastWindowV;
+    /** 切到实操时通知外面（模式按钮要跟着高亮）。 */
+    Runnable onManual;
+
     DemoView(Context c, M3 m) {
         super(c);
         this.m = m;
         params = spec.windowParams();
+        slop = m.dpf(8);
         stroke.setStyle(Paint.Style.STROKE);
         stroke.setStrokeWidth(m.dpf(1.2f));
         txt.setColor(0xFFB9BEC6);
@@ -196,19 +217,42 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
     // ---------------------------------------------------------------- 对外
 
     void play(int index) {
-        boolean wasBroken = failure != null;
+        manual = false;
         sceneIndex = index;
         scene = build(index);
+        reset();
+    }
+
+    /** 自己上手：没有脚本，窗口完全由手指驱动（点图标打开、拖动关闭、飞行途中再抓）。 */
+    void playManual() {
+        boolean was = manual;
+        manual = true;
+        sceneIndex = -1;
+        scene = new Scene();
+        scene.icon = 6;
+        reset();
+        if (!was && onManual != null) {
+            onManual.run();
+        }
+    }
+
+    private void reset() {
+        boolean wasBroken = failure != null;
         tSim = 0;
         keyIndex = 0;
         cur = null;
         failure = null;
         wins.clear();
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             wins.add(new Win());
         }
         fingerDown = false;
         dragWin = -1;
+        grabbed = false;
+        pendingIcon = -1;
+        interrupts = 0;
+        lastFingerV = 0;
+        lastWindowV = 0;
         rawFlips = 0;
         hysFlips = 0;
         prevRaw = false;
@@ -227,6 +271,56 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             // 上一次出错把循环停了；换一个情境就重新跑起来。
             start();
         }
+    }
+
+    /** 整体速度：乘在四根 response 上（> 1 更快）。与设置页里的那一项是同一个量。 */
+    void setSpeed(float v) {
+        speed = v < 0.4f ? 0.4f : (v > 2.5f ? 2.5f : v);
+        params = scaledParams();
+    }
+
+    /** 跟手强度：松手时交给弹簧的速度占「窗口在屏幕上速度」的比例。 */
+    void setGain(float v) {
+        gain = v < 0f ? 0f : (v > 2f ? 2f : v);
+    }
+
+    void toggleGenie() {
+        genieOn = !genieOn;
+    }
+
+    boolean isManual() {
+        return manual;
+    }
+
+    float speed() {
+        return speed;
+    }
+
+    float gain() {
+        return gain;
+    }
+
+    boolean genieOn() {
+        return genieOn;
+    }
+
+    int interrupts() {
+        return interrupts;
+    }
+
+    private WindowMotion.Params scaledParams() {
+        double k = Math.max(0.2, speed);
+        return new WindowMotion.Params(
+                new WindowMotion.SpringParams(spec.damping,
+                        clampResp(spec.positionResponse / k, 0.08, 1.2)),
+                new WindowMotion.SpringParams(spec.damping,
+                        clampResp(spec.scaleResponse / k, 0.08, 1.2)),
+                new WindowMotion.SpringParams(spec.damping,
+                        clampResp(spec.layoutResponse / k, 0.08, 1.4)));
+    }
+
+    private static double clampResp(double v, double lo, double hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
     }
 
     void toggleSlow() {
@@ -262,6 +356,9 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         if (name.startsWith("两个")) {
             return twoWriters ? "两个写入者（开）" : "一个写入者";
         }
+        if (name.startsWith("变形")) {
+            return genieOn ? "变形（开）" : "变形（关）";
+        }
         return "交接：" + (handoff == 0 ? "立刻藏" : handoff == 1 ? "晚一帧" : "同一批");
     }
 
@@ -279,6 +376,135 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             scheduled = false;
             Choreographer.getInstance().removeFrameCallback(this);
         }
+    }
+
+    // ---------------------------------------------------------------- 实操
+
+    /**
+     * 手指真的来了。
+     *
+     * <p>预设情境里的手指是脚本（文章就是这么做的：真实触摸的采样点太少，速度不可控）。
+     * 用户一碰就切到实操：脚本停掉，窗口交给手指。两种手势：
+     *
+     * <ul>
+     *   <li><b>点一下图标</b>（按下、抬起、没怎么动）→ 窗口从图标长出来；</li>
+     *   <li><b>按住拖动</b> → 窗口跟着手指；松手时把「窗口在屏幕上的速度」交给弹簧。
+     *       按在正在飞的窗口上就是<b>打断</b>：它从当前形状直接被抓住，不先停住。</li>
+     * </ul>
+     */
+    @Override
+    public boolean onTouchEvent(android.view.MotionEvent e) {
+        if (failure != null) {
+            return true;
+        }
+        try {
+            long tau = (long) (tSim * 1e9);
+            float x = e.getX();
+            float y = e.getY();
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN: {
+                    if (!manual) {
+                        // 脚本的手和用户的手不能同时在拖同一个窗口：一碰就接管。
+                        playManual();
+                        tau = 0;
+                    }
+                    downX = x;
+                    downY = y;
+                    fingerX = x;
+                    fingerY = y;
+                    grabbed = false;
+                    pendingIcon = hitIcon(x, y);
+                    int w = hitWindow(x, y);
+                    if (pendingIcon < 0 && w >= 0) {
+                        // 抓的是已经在飞的窗口：这是打断，不是打开。
+                        Win win = wins.get(w);
+                        scene.icon = win.icon;
+                        if (!win.motion.isSettled(spec)) {
+                            interrupts++;
+                        }
+                        beginDrag(tau);
+                        grabbed = dragWin >= 0;
+                        fingerDown = grabbed;
+                        facts.gestureActive = grabbed;
+                    }
+                    return true;
+                }
+                case android.view.MotionEvent.ACTION_MOVE: {
+                    if (!manual) {
+                        return true;
+                    }
+                    fingerX = x;
+                    fingerY = y;
+                    lastFingerV = Math.abs(velocityOf(fingerY));
+                    if (!grabbed) {
+                        if (Math.hypot(x - downX, y - downY) < slop) {
+                            return true;
+                        }
+                        if (pendingIcon < 0) {
+                            return true;
+                        }
+                        // 先点开，再把它抓在手里 —— 就是「刚点开就上滑」那条路径。
+                        tap(pendingIcon, tau);
+                        beginDrag(tau);
+                        grabbed = dragWin >= 0;
+                        fingerDown = grabbed;
+                        facts.gestureActive = grabbed;
+                    }
+                    if (grabbed) {
+                        drag(tau);
+                    }
+                    return true;
+                }
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL: {
+                    if (grabbed) {
+                        release(tau);
+                    } else if (pendingIcon >= 0 && manual
+                            && e.getActionMasked() == android.view.MotionEvent.ACTION_UP) {
+                        // 没怎么动就抬手：一次点击，打开它。
+                        tap(pendingIcon, tau);
+                    }
+                    grabbed = false;
+                    pendingIcon = -1;
+                    fingerDown = false;
+                    facts.gestureActive = false;
+                    return true;
+                }
+                default:
+                    return true;
+            }
+        } catch (Throwable t) {
+            // 演示页是诊断工具：手势里出的异常同样留在画面上，不闪退。
+            fail(t);
+            return true;
+        }
+    }
+
+    /** 手指下面有没有图标。 */
+    private int hitIcon(float x, float y) {
+        int total = cols * iconRows;
+        float r = iconSize * 0.62f;
+        for (int i = 0; i < total; i++) {
+            if (Math.hypot(x - iconCx(i), y - iconCy(i)) <= r) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** 手指下面有没有正在飞的窗口（取最上面那个）。 */
+    private int hitWindow(float x, float y) {
+        for (int i = wins.size() - 1; i >= 0; i--) {
+            Win w = wins.get(i);
+            if (!w.active || w.closed) {
+                continue;
+            }
+            Rect r = w.motion.rect;
+            if (!r.isEmpty() && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     // ---------------------------------------------------------------- 帧
@@ -335,6 +561,9 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
     // ---------------------------------------------------------------- 脚本
 
     private void runScript(long tau) {
+        if (manual) {
+            return;
+        }
         List<Key> keys = scene.keys;
         while (keyIndex < keys.size() && tSim >= keys.get(keyIndex).at) {
             cur = keys.get(keyIndex);
@@ -389,7 +618,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         }
         dragWin = idx;
         Win w = wins.get(idx);
-        w.g = (float) Genie.g(iconCy(scene.icon), full);
+        w.g = genieOn ? (float) Genie.g(iconCy(scene.icon), full) : 0f;
         w.opening = false;
         w.motion.setGenie(w.g, w.motion.rect, tau, params, false);
         w.fitCy.reset();
@@ -403,8 +632,15 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             return;
         }
         Win w = wins.get(dragWin);
-        float travel = Math.max(1f, dragStartY - iconCy(w.icon));
-        float p = clamp01((dragStartY - fingerY) / travel);
+        float p;
+        if (manual) {
+            // 实操：窗口跟的是手指的绝对位置 —— 手指在全屏中心时窗口全开，移到图标中心时缩成图标。
+            // 不用「从按下的地方算起」：用户可能从窗口中间抓住它，那样进度一上来就饱和。
+            p = GestureProgress.progress(fingerY, full.centerY(), iconCy(w.icon));
+        } else {
+            float travel = Math.max(1f, dragStartY - iconCy(w.icon));
+            p = clamp01((dragStartY - fingerY) / travel);
+        }
         facts.gestureProgress = p;
         Rect r = blend(full, iconRect(w.icon), p);
         w.motion.follow(r, tau);
@@ -432,11 +668,14 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         // 它在屏幕上的速度明显低于手指；用错了会让它在松手后突然加速。
         double vy = w.fitCy.count() >= 4 ? w.fitCy.quadratic() : w.fitCy.linear();
         double vw = w.fitW.count() >= 4 ? w.fitW.quadratic() : w.fitW.linear();
-        float travel = Math.max(1f, full.centerY() - iconCy(w.icon));
-        float p = clamp01((full.centerY() - w.motion.rect.centerY()) / travel);
-        boolean home = vy < -700 || p > 0.5f;
+        lastWindowV = Math.abs(vy);
+        float p = GestureProgress.progress(w.motion.rect.centerY(), full.centerY(),
+                iconCy(w.icon));
+        // 图标在屏幕下半部分时，「往家拖」是往下拖 —— 速度判据要跟着方向走。
+        boolean home = GestureProgress.goesHome(p, vy, iconCy(w.icon) > full.centerY());
         Rect to = home ? iconRect(w.icon) : new Rect(full);
-        w.motion.launch(to, 0, vy, vw, tau, params);
+        // 跟手强度：交给弹簧的初速度占「窗口在屏幕上速度」的比例。0% 就是系统原来的曲线。
+        w.motion.launch(to, 0, vy * gain, vw * gain, tau, params);
         w.opening = !home;
         w.closed = false;
     }
@@ -453,11 +692,12 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             w.g = -w.g;
             w.motion.interrupt(full, tau, params, w.g, true);
             w.opening = true;
+            interrupts++;
         } else {
             w.active = true;
             w.closed = false;
             w.icon = icon;
-            w.g = (float) Genie.g(iconCy(icon), full);
+            w.g = genieOn ? (float) Genie.g(iconCy(icon), full) : 0f;
             // 打开时慢行贴着图标，符号与关闭时相反
             w.motion.start(iconRect(icon), full, 0, 0, 0, tau, params, -w.g, true, spec);
             // start() 只摆好弹簧，不更新网格缓存；不求值的话第一帧会拿全 0 的 ws/cs/ys
@@ -843,7 +1083,10 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
 
         txt.setColor(0xFFE8EBF0);
         txt.setTextSize(m.dpf(12));
-        c.drawText(NOTES[sceneIndex], pad + m.dpf(14), top + m.dpf(22), txt);
+        String note = manual
+                ? "自己上手：点图标打开，按住拖动关闭，飞行途中再按住就是打断。"
+                : (sceneIndex >= 0 && sceneIndex < NOTES.length ? NOTES[sceneIndex] : "");
+        c.drawText(note, pad + m.dpf(14), top + m.dpf(22), txt);
 
         txt.setTextSize(m.dpf(10.5f));
         txt.setColor(0xFF9AA3B2);
@@ -858,13 +1101,19 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
                 }
             }
         }
-        String line2 = String.format("翻转：原始 %d / 滞回 %d · 首次反应 %s ms · 飞行 %d 开 %d 关",
+        String line2 = manual
+                ? String.format("手指 %.0f px/s · 窗口 %.0f px/s · 打断 %d 次 · 飞行 %d 开 %d 关",
+                lastFingerV, lastWindowV, interrupts, opening, closing)
+                : String.format("翻转：原始 %d / 滞回 %d · 首次反应 %s ms · 飞行 %d 开 %d 关",
                 rawFlips, hysFlips,
                 firstReact < 0 ? "—" : String.valueOf(Math.round(firstReact * 1000)),
                 opening, closing);
         c.drawText(line2, pad + m.dpf(14), top + m.dpf(41), txt);
 
-        String line3 = String.format("桌面 %.3f · 模糊 %.0f px · 图标 %.2f · %s · %s",
+        String line3 = manual
+                ? String.format("速度 ×%.2f · 跟手 %d%% · 变形 %s · 桌面 %.3f",
+                speed, Math.round(gain * 100), genieOn ? "开" : "关", displayScale)
+                : String.format("桌面 %.3f · 模糊 %.0f px · 图标 %.2f · %s · %s",
                 displayScale, blurCh.value(), iconCh.value(),
                 handoff == 0 ? "立刻藏" : handoff == 1 ? "晚一帧" : "同一批",
                 twoWriters ? "双写入者" : "单写入者");

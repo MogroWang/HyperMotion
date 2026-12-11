@@ -44,7 +44,7 @@ jobs:
           python-version: '3.12'
 
       # 这两步都不需要 Android SDK：core 是纯 Java，补丁工具是纯 Python。
-      - name: Java 断言（65 项）
+      - name: Java 断言（107 项）
         run: ./tools/host_test.sh --java
 
       - name: Python 参考实现（46 项）

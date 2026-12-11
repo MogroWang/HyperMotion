@@ -1,4 +1,11 @@
 import io.github.mogrowang.hypermotion.core.*;
+import io.github.mogrowang.hypermotion.rt.Reentry;
+import io.github.mogrowang.hypermotion.rt.WritePoints;
+import io.github.mogrowang.hypermotion.ui.RootShell;
+
+import java.io.File;
+import java.io.FileWriter;
+import java.lang.reflect.Method;
 
 /**
  * 主机上的断言：不依赖 Android，直接跑 core。
@@ -380,6 +387,188 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         Genie.fitLayerSpace(rows9, Genie.ROWS, 0.0, txFun, vw, nw, nc, lf);
         check("缩放为 0 时不产出形状", lf.blend == 0);
 
+        System.out.println("\n15. 事务写入点：每个重载都要认得出来");
+        // 1.3.0 只挂了 setMatrix(sc, Matrix, float[]) 一个重载，于是固件直接调四参版本或
+        // setScale 时模块一次写入都看不到。分类表是纯 Java 的，所以能在这里锁住。
+        // 假类型放在 fakes 包里：它们必须叫 SurfaceControl / Matrix / Rect 才能被按简单名认出来，
+        // 放在本类里会遮住 core.Rect。
+        check("三参 setMatrix", WritePoints.classify("setMatrix",
+                new Class<?>[]{fakes.SurfaceControl.class, fakes.Matrix.class, float[].class})
+                == WritePoints.Kind.MATRIX9);
+        check("两参 setMatrix", WritePoints.classify("setMatrix",
+                new Class<?>[]{fakes.SurfaceControl.class, fakes.Matrix.class})
+                == WritePoints.Kind.MATRIX);
+        check("四参 setMatrix（只有缩放与错切）", WritePoints.classify("setMatrix",
+                new Class<?>[]{fakes.SurfaceControl.class, float.class, float.class, float.class,
+                        float.class})
+                == WritePoints.Kind.MATRIX4);
+        check("setScale", WritePoints.classify("setScale",
+                new Class<?>[]{fakes.SurfaceControl.class, float.class, float.class})
+                == WritePoints.Kind.SCALE);
+        check("setPosition", WritePoints.classify("setPosition",
+                new Class<?>[]{fakes.SurfaceControl.class, float.class, float.class})
+                == WritePoints.Kind.POSITION);
+        check("setAlpha", WritePoints.classify("setAlpha",
+                new Class<?>[]{fakes.SurfaceControl.class, float.class})
+                == WritePoints.Kind.ALPHA);
+        check("setGeometry", WritePoints.classify("setGeometry",
+                new Class<?>[]{fakes.SurfaceControl.class, fakes.Rect.class, fakes.Rect.class,
+                        int.class})
+                == WritePoints.Kind.GEOMETRY);
+        check("不是图层参数的不认", WritePoints.classify("setMatrix",
+                new Class<?>[]{float[].class}) == WritePoints.Kind.UNKNOWN);
+        check("形状对不上的重载不认", WritePoints.classify("setMatrix",
+                new Class<?>[]{fakes.SurfaceControl.class, fakes.Matrix.class, float.class,
+                        float.class})
+                == WritePoints.Kind.UNKNOWN);
+        check("不改几何的不认", WritePoints.classify("setLayer",
+                new Class<?>[]{fakes.SurfaceControl.class, int.class})
+                == WritePoints.Kind.UNKNOWN);
+
+        int known = 0;
+        boolean allKnown = true;
+        java.util.Set<String> ids = new java.util.HashSet<String>();
+        for (Method mm : fakes.FakeTx.class.getMethods()) {
+            WritePoints.Kind k = WritePoints.classify(mm.getName(), mm.getParameterTypes());
+            if (k == WritePoints.Kind.UNKNOWN) {
+                continue;
+            }
+            known++;
+            if (!ids.add(WritePoints.hookId(k))) {
+                allKnown = false;
+            }
+        }
+        check("假事务上的 7 个写入点全部认出来", known == 7, "认出 " + known);
+        check("hook id 两两不同", allKnown);
+
+        System.out.println("\n16. 重入守卫：三参 setMatrix 转发出来的调用不能算第二次");
+        check("初始不在里面", !Reentry.inside());
+        Reentry.enter();
+        check("enter 之后在里面", Reentry.inside());
+        final boolean[] other = {true};
+        Thread th = new Thread(new Runnable() {
+            public void run() {
+                other[0] = Reentry.inside();
+            }
+        });
+        th.start();
+        try {
+            th.join(2000);
+        } catch (InterruptedException ignored) {
+            // 不会发生
+        }
+        check("别的线程看不到这个标记", !other[0]);
+        Reentry.exit();
+        check("exit 之后不在里面", !Reentry.inside());
+        try {
+            Reentry.enter();
+            throw new IllegalStateException("模拟拦截体抛异常");
+        } catch (IllegalStateException boom) {
+            // 拦截体用 finally 退出；这里验证退出后状态是干净的
+        } finally {
+            Reentry.exit();
+        }
+        check("异常路径退出后依然干净", !Reentry.inside());
+
+        System.out.println("\n17. root 命令：超时是真的，结果按标记回传");
+        File dir = new File(System.getProperty("java.io.tmpdir"), "hypermotion-hosttest");
+        deleteTree(dir);
+        check("临时目录建得起来", dir.mkdirs() || dir.isDirectory());
+
+        File suC = script(dir, "su-c", "#!/bin/sh\n"
+                + "if [ \"$1\" = \"-c\" ]; then shift; sh -c \"$1\"; exit $?; fi\n"
+                + "exit 7\n");
+        RootShell.Result rc = RootShell.run("echo HM_OK", new String[]{suC.getAbsolutePath()}, 5);
+        check("认 -c 的 su 能跑通", rc.ok() && rc.output.contains("HM_OK"),
+                "code=" + rc.code + " out=" + rc.output);
+
+        File suStdin = script(dir, "su-stdin", "#!/bin/sh\n"
+                + "if [ \"$1\" = \"-c\" ] || [ \"$1\" = \"0\" ]; then exit 7; fi\n"
+                + "while IFS= read -r line; do\n"
+                + "  [ \"$line\" = \"exit\" ] && break\n"
+                + "  sh -c \"$line\"\n"
+                + "done\n"
+                + "exit 0\n");
+        RootShell.Result rs = RootShell.run("echo HM_STDIN",
+                new String[]{suStdin.getAbsolutePath()}, 5);
+        check("只认 stdin 的 su 也能跑通", rs.ok() && rs.output.contains("HM_STDIN"),
+                "code=" + rs.code + " via=" + rs.via);
+
+        File suHang = script(dir, "su-hang", "#!/bin/sh\nsleep 30\n");
+        long start0 = System.nanoTime();
+        RootShell.Result rh = RootShell.run("echo never", new String[]{suHang.getAbsolutePath()}, 1);
+        long took = (System.nanoTime() - start0) / 1_000_000L;
+        // 旧实现先读输出再 waitFor：su 卡住时读也卡住，那个超时永远等不到。
+        check("卡住的 su 会超时返回", !rh.ok() && rh.message().contains("超时"),
+                "took=" + took + "ms msg=" + rh.message());
+        check("超时是按秒算的，不是卡死", took < 8000, "took=" + took + "ms");
+
+        File suDeny = script(dir, "su-deny", "#!/bin/sh\n"
+                + "echo \"permission denied\" >&2\n"
+                + "exit 13\n");
+        RootShell.Result rd = RootShell.run("echo x", new String[]{suDeny.getAbsolutePath()}, 5);
+        check("失败原因读得回来", !rd.ok() && rd.message().contains("permission denied"),
+                rd.message());
+
+        File suUid0 = script(dir, "su-uid0", "#!/bin/sh\necho HM_UID 0\n");
+        File suUid2000 = script(dir, "su-uid2000", "#!/bin/sh\necho HM_UID 2000\n");
+        check("root 探测认 uid=0", RootShell.available(new String[]{suUid0.getAbsolutePath()}, 5));
+        check("root 探测不认 uid=2000",
+                !RootShell.available(new String[]{suUid2000.getAbsolutePath()}, 5));
+
+        File suKilled = script(dir, "su-killed", "#!/bin/sh\necho \"HM_KILLED 1234\"\n");
+        RootShell.Result rk = RootShell.restartProcess("com.miui.home",
+                new String[]{suKilled.getAbsolutePath()}, 5);
+        check("杀掉之后报「已结束」", rk.ok() && rk.output.contains("已结束"), rk.output);
+
+        File suIdle = script(dir, "su-idle", "#!/bin/sh\necho HM_NOT_RUNNING\n");
+        RootShell.Result ri = RootShell.restartProcess("com.miui.home",
+                new String[]{suIdle.getAbsolutePath()}, 5);
+        check("本来就没在运行也算成功", ri.ok() && ri.output.contains("没在运行"), ri.output);
+
+        File count = new File(dir, "count");
+        File suFallback = script(dir, "su-fallback", "#!/bin/sh\n"
+                + "C=" + count.getAbsolutePath() + "\n"
+                + "n=$(cat \"$C\" 2>/dev/null || echo 0)\n"
+                + "n=$((n+1))\n"
+                + "echo $n > \"$C\"\n"
+                + "if [ \"$n\" -eq 1 ]; then echo \"HM_KILL_FAILED 1234\"; "
+                + "else echo \"HM_FORCE 0\"; fi\n"
+                + "exit 0\n");
+        RootShell.Result rf = RootShell.restartProcess("com.miui.home",
+                new String[]{suFallback.getAbsolutePath()}, 5);
+        check("kill 失败时退到 am force-stop", rf.ok() && rf.output.contains("force-stop"),
+                rf.output);
+        check("重试计数确实走了两次", count.isFile() && readAll(count).trim().equals("2"),
+                readAll(count).trim());
+
+        System.out.println("\n18. 实操手势：手指位置 → 进度，松手回不回家");
+        // 图标在屏幕上半部分：往上拖是回家。
+        check("手指在全屏中心 → 进度 0",
+                GestureProgress.progress(1000f, 1000f, 800f) == 0f);
+        check("手指在图标中心 → 进度 1",
+                GestureProgress.progress(800f, 1000f, 800f) == 1f);
+        check("上半屏图标：往上拖进度变大",
+                GestureProgress.progress(900f, 1000f, 800f) > 0.4f
+                        && GestureProgress.progress(900f, 1000f, 800f) < 0.6f);
+        // 图标在屏幕下半部分：往下拖才是回家。分母带符号，方向错了窗口会朝反方向飞。
+        check("下半屏图标：往下拖进度变大",
+                GestureProgress.progress(1100f, 1000f, 1200f) > 0.4f
+                        && GestureProgress.progress(1100f, 1000f, 1200f) < 0.6f);
+        check("下半屏图标：往上拖进度为 0",
+                GestureProgress.progress(900f, 1000f, 1200f) == 0f);
+        check("拖过头不会超过 1",
+                GestureProgress.progress(300f, 1000f, 800f) == 1f);
+        check("图标与中心重合时按不动",
+                GestureProgress.progress(1500f, 1000f, 1000f) == 0f);
+
+        check("进度过半就回家", GestureProgress.goesHome(0.6f, 0.0, false));
+        check("上半屏图标：向上甩回家", GestureProgress.goesHome(0.2f, -900.0, false));
+        check("上半屏图标：向下甩不回家", !GestureProgress.goesHome(0.2f, 900.0, false));
+        check("下半屏图标：向下甩回家", GestureProgress.goesHome(0.2f, 900.0, true));
+        check("下半屏图标：向上甩不回家", !GestureProgress.goesHome(0.2f, -900.0, true));
+        check("慢速松手不回家", !GestureProgress.goesHome(0.2f, -200.0, false));
+
         System.out.println();
         if (fail == 0) {
             System.out.println("全部 " + pass + " 项通过");
@@ -387,6 +576,44 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
             System.out.println(fail + " 项失败 / " + (pass + fail) + " 项");
             System.exit(1);
         }
+    }
+
+    private static File script(File dir, String name, String body) {
+        try {
+            File f = new File(dir, name);
+            FileWriter w = new FileWriter(f);
+            w.write(body);
+            w.close();
+            f.setExecutable(true);
+            return f;
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private static String readAll(File f) {
+        try {
+            java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(f));
+            StringBuilder b = new StringBuilder();
+            String line;
+            while ((line = r.readLine()) != null) {
+                b.append(line).append('\n');
+            }
+            r.close();
+            return b.toString();
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static void deleteTree(File f) {
+        File[] kids = f.listFiles();
+        if (kids != null) {
+            for (File k : kids) {
+                deleteTree(k);
+            }
+        }
+        f.delete();
     }
 
     private static double amp(Spring s, double omega) {

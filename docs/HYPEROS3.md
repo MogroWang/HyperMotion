@@ -124,7 +124,8 @@ adb pull /data/local/tmp/gfx.trace
 |---|---|---|
 | `装入 com.miui.home（HyperOS …，总开关 开，…）` | 框架把模块注入了主进程 | 作用域没勾对 / 没重启桌面 / 框架不支持 API 102 |
 | `system_server 已注入：Android 36` + `装入 system（…）` | system_server 那份装上了 | 作用域里没勾 `system`，或勾了没重启手机 |
-| `已挂 tx.setMatrix` | 真正干活的 hook 装上了 | 这个固件的窗口过渡不走 `setMatrix`，看 `已挂 tx.setPosition` / `tx.setGeometry` |
+| `事务写入点：挂上 N / 认出 M` | 1.4.0 起按重载逐个挂，`setMatrix` 的三个重载 + `setScale` + position/alpha/geometry | N < M 说明有写入点没挂上；N = 0 说明这个固件的 `Transaction` 上没有这些方法 |
+| `检测到打开过渡，开始接管` | 接管真的开始了（点图标也会走到这里） | 判据没满足：缩放要 < 0.75、连续两帧放大、写过 ≥ 3 次、速度为正 |
 | `松手 layer=… v=(…) px/s` | 松手时找到了「正在动的图层」 | 见下 |
 
 `松手` 那行出现之后，紧跟着应该是两种之一：
@@ -133,7 +134,23 @@ adb pull /data/local/tmp/gfx.trace
 - `Δv 可以忽略` —— 系统的曲线本来就带着手指的速度，没有可修的东西。
 - `松手：没有正在动的图层，不介入` —— 说明过渡不是由这份代码能看到的写入驱动的：
   1.3.0 之前这多半意味着「写在 system_server 里」，现在那边也挂了同样的 hook；
-  如果三个作用域都看不到，就是这个固件用了 `setPosition` 之外的路径，得重新摸。
+  1.4.0 起 `setMatrix` 的三个重载与 `setScale` 都认领了；如果三个作用域仍然都看不到，
+  就是这个固件用了别的路径，得重新摸。
+
+## 五·五、重启作用域
+
+别用 `killall` / `pkill -f`：
+
+- toybox 的 `killall` 按进程名（comm）匹配，comm 被截到 15 个字符，
+  `com.android.systemui` 有 20 个 —— 必然「找不到进程」；
+- `pkill -f com.miui.home` 会匹配到**我们自己那条 su 命令行**（参数里就带着这个包名），
+  把自己的 shell 杀掉，整条命令以非零码收场，于是被报成「root 不可用」。
+
+设置页的按钮走 `ui/RootShell.restartProcess`：先 `pidof` 拿 pid 再 `kill`，让系统自己把桌面与
+SystemUI 拉回来（被 `am force-stop` 的桌面不会自动重启）；杀不动时退到 `am force-stop`
+（走 system_server 的 IPC，不依赖应用域的信号权限）；结果用 `HM_` 标记回传，避开 su 的横幅；
+输出在独立线程里读，所以超时是真的 —— 旧实现先读输出再 `waitFor`，su 在等用户点「允许」时
+线程永远卡在读上。
 
 这三条判据取代了 1.0.0 里「看起来什么都没发生」的沉默 —— 那时候有三个 bug
 （`lastWriteNanos` 从未赋值、两套时间基混用、矩阵复合顺序错）让整条链根本跑不到这里，

@@ -302,6 +302,37 @@ public final class LayerWatch {
         bumpRecent(t, real);
     }
 
+    /**
+     * 观察 4 个 float 的 {@code setMatrix(sc, dsdx, dtdx, dtdy, dsdy)}。
+     *
+     * <p>这个重载里没有平移 —— AOSP 的三参版本就是把它和 {@code setPosition} 配对用的
+     * （参数顺序是 MSCALE_X、MSKEW_Y、MSKEW_X、MSCALE_Y）。所以这里只更新缩放，
+     * 位置沿用上一次的观测，等同一次调用里的 {@code setPosition} 把它补上。
+     *
+     * <p>1.3.0 之前这个重载没挂：固件直接调它时，模块一次写入都看不到。
+     */
+    public void onMatrix4(long id, float dsdx, float dtdx, float dtdy, float dsdy,
+                          long real, long tau) {
+        writes++;
+        Track t = track(id, real);
+        t.prevScale = t.scale;
+        t.scale = dsdx;
+        t.hasWrite = true;
+        t.lastWriteReal = real;
+        if (t.scale > t.prevScale + 0.002f) {
+            t.lastScaleUpReal = real;
+        }
+        t.writesInFrame++;
+        bumpRecent(t, real);
+        t.sample(real);
+        detectOpening(t, tau);
+    }
+
+    /** 观察 {@code setScale(sc, sx, sy)}（API 33 起的公开方法，同样会改几何）。 */
+    public void onScale(long id, float sx, float sy, long real, long tau) {
+        onMatrix4(id, sx, 0f, 0f, sy, real, tau);
+    }
+
     private void bumpRecent(Track t, long real) {
         if (real - t.recentWindowStart > 100_000_000L) {
             t.recentWindowStart = real;
@@ -441,6 +472,66 @@ public final class LayerWatch {
         }
         float v = a * offset.alphaMul();
         return v < 0f ? 0f : (v > 1f ? 1f : v);
+    }
+
+    /**
+     * 改写 4 个 float 的 {@code setMatrix}。返回 null 表示不动。
+     *
+     * <p>平移不在这个重载里：接管时位置由同一次调用里的 {@code setPosition} 改写
+     * （{@link #patchPosition} 给的是绝对值），偏移时同理 —— 所以这里只动缩放。
+     */
+    public float[] patchMatrix4(Target target, float dsdx, float dtdx, float dtdy, float dsdy,
+                                long tau) {
+        long id = target.id;
+        if (tracks.get(id) == null) {
+            return null;
+        }
+        clearIfNeeded(target);
+        if (takeover.isFor(id)) {
+            takeover.evaluate(tau);
+            float s = takeover.scaleValue();
+            if (genieOn && takeover.genieReady() && target.tx != null && target.sc != null
+                    && takeover.writeGenie(target.tx, target.sc)) {
+                genieWrites++;
+            }
+            return new float[]{s, 0f, 0f, s};
+        }
+        if (!additiveOn || !offset.isFor(id)) {
+            return null;
+        }
+        float sx = offset.scaleX();
+        float sy = offset.scaleY();
+        if (Math.abs(sx - 1f) < 1e-4f && Math.abs(sy - 1f) < 1e-4f) {
+            return null;
+        }
+        return new float[]{dsdx * sx, dtdx, dtdy, dsdy * sy};
+    }
+
+    /** 改写 {@code setScale}。返回 null 表示不动。 */
+    public float[] patchScale(Target target, float sx, float sy, long tau) {
+        long id = target.id;
+        if (tracks.get(id) == null) {
+            return null;
+        }
+        clearIfNeeded(target);
+        if (takeover.isFor(id)) {
+            takeover.evaluate(tau);
+            float s = takeover.scaleValue();
+            if (genieOn && takeover.genieReady() && target.tx != null && target.sc != null
+                    && takeover.writeGenie(target.tx, target.sc)) {
+                genieWrites++;
+            }
+            return new float[]{s, s};
+        }
+        if (!additiveOn || !offset.isFor(id)) {
+            return null;
+        }
+        float ox = offset.scaleX();
+        float oy = offset.scaleY();
+        if (Math.abs(ox - 1f) < 1e-4f && Math.abs(oy - 1f) < 1e-4f) {
+            return null;
+        }
+        return new float[]{sx * ox, sy * oy};
     }
 
     // ---------------------------------------------------------------- 松手

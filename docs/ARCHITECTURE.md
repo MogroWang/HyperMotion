@@ -230,8 +230,8 @@ Takeover（9 行 WindowMotion）
 三条规则落到两处：
 
 1. **应当同时出现的变化放进同一个事务** —— `rt` 层的改写发生在 `Transaction` 的方法调用上
-   （`setMatrix` / `setPosition` / `setGeometry` / `setAlpha`），也就是在调用方那个事务<b>内部</b>，
-   与它的其它修改必然同帧。API 102 的拦截链让这件事更干净：改过的参数通过
+   （`setMatrix` / `setPosition` / `setGeometry` / `setAlpha` / `setScale`），也就是在调用方
+   那个事务<b>内部</b>，与它的其它修改必然同帧。API 102 的拦截链让这件事更干净：改过的参数通过
    `chain.proceed(newArgs)` 传下去，调用方复用的 `Matrix` / `float[]` 不会被就地污染。
    同一份 hook（`xposed/TransactionHooks`）被三个作用域共用 —— 桌面、系统界面，以及
    **system_server**：窗口过渡的矩阵是窗口管理器在那边写的，1.3.0 之前作用域里没有它，
@@ -240,11 +240,38 @@ Takeover（9 行 WindowMotion）
    在 `listener.onFrame` 之后处理。
 3. **同一图层只用一条提交路径** —— 接管期间该图层的写入被我们统一改写，不再有第二条路径。
 
+### 1.4.0：认领全部重载，并挡住转发造成的重复
+
+`rt/WritePoints` 按「名字 + 参数形状」认领写入点：`setMatrix` 的三个重载（三参 / 两参 /
+四个 float）、`setScale`、`setPosition`、`setAlpha`、`setGeometry`。1.3.0 只挂了三参那一个，
+固件直接调四参版本或 `setScale` 时模块一次写入都看不到 —— 诊断里写着「写入 0」，
+表现就是「开了没效果」。
+
+四参重载里没有平移（AOSP 的三参版本正是把它和 `setPosition` 配对用的），所以
+`LayerWatch` 单独给了 `onMatrix4` / `patchMatrix4` / `onScale` / `patchScale`：
+接管时缩放给绝对值、位置交给同一次调用里的 `setPosition`；偏移时只乘缩放。
+
+而三参 `setMatrix` **自己不落 native**：
+
+```java
+setMatrix(sc, matrix, float9) {
+    matrix.getValues(float9);
+    setMatrix(sc, float9[MSCALE_X], float9[MSKEW_Y], float9[MSKEW_X], float9[MSCALE_Y]);
+    setPosition(sc, float9[MTRANS_X], float9[MTRANS_Y]);   // ← 又走进我们的 hook
+}
+```
+
+我们改过的矩阵会被拆开再调一遍 —— 同一帧同一图层被观测两次（速度拟合被污染），
+偏移的平移量被加两次。外层在 `proceed` 期间打上 `rt/Reentry` 标记，期间进来的写入点
+原样放行：**一次写入只算一次**。
+
 ## 十、验证方法
 
 文章要求「以合成器的输出为准」，并给了四步流程。这个仓库里对应的是：
 
-- **回放真实的触摸** → `DemoActivity` 用的是脚本化的手（和文章一样，理由也写在那）。
+- **回放真实的触摸** → `DemoActivity` 用的是脚本化的手（和文章一样，理由也写在那）；
+  1.4.0 起也能自己上手：点图标打开、按住拖动关闭、飞行途中再按住就是打断。
+  「手指位置 → 进度」「松手回不回家」抽在 `core/GestureProgress` 里，主机上断言得到。
 - **先旁路，后接管** → `LayerWatch.setTakeover(false)` 就是旁路（只记录、不改写）。
 - **出错时降级** → `MotionRuntime.fail`：连续三次异常自动降级为旁路。
 - **采集合成后的画面** → 这一环在仓库里是缺的（需要在真机上用 Perfetto + 录屏对齐），

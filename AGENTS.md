@@ -45,6 +45,11 @@
 而且没有任何报错。调试签名还钉了证书指纹（`DEBUG_CERT_SHA256`），换密钥却不改那一行也会失败 ——
 那正是「签名不固定 → 装不上、只能卸载重装」的守门人。
 
+`tools/host_test.sh` 除了 `core/` 还会编译三个**同样不许引用 Android** 的文件：
+`rt/WritePoints.java`、`rt/Reentry.java`、`ui/RootShell.java`（脚本里有 `import android` 的守卫）。
+它们进主机测试是因为各自都对应一个「装上了但没效果」的真实故障 —— 漏一个重载、偏移被叠两遍、
+su 卡住时超时形同虚设。
+
 **只用 API 102。** 入口在 `Module extends XposedModule`，元数据在
 `apk/src/resources/META-INF/xposed/`。不要加 `assets/xposed_init` —— 那是 legacy 入口，
 留着会让同时支持两套 API 的框架重复加载。
@@ -76,6 +81,17 @@
   `Not an RSA, EC, or DSA private key` —— 它按 DER 解头几个字节取算法 OID，
   `-----BEGIN` 那行让它读不出来。所以调试私钥是 `apk/keys/debug-key.pk8`，
   `.pem` 只是给人看的副本，`build.sh` 会核对两者是同一把钥匙。
+- **事务写入点必须按重载逐个认领。** 1.3.0 只挂了 `setMatrix(sc, Matrix, float[])`，
+  固件直接调四参 `setMatrix` 或 `setScale` 时模块**一次写入都看不到**（诊断里「写入 0」）。
+  分类表在 `rt/WritePoints`，主机测试里锁着；新增写入点时改那张表，别在 hook 里写死签名。
+- **三参 `setMatrix` 自己不落 native。** AOSP 里它把矩阵拆成四参 `setMatrix` + `setPosition`
+  再调一遍，这两个调用同样会走进 hook —— 同一帧被观测两次、偏移被叠两遍。
+  外层 `proceed` 期间靠 `rt/Reentry` 挡住，别把它当多余的间接层删掉。
+- **别用 `killall` / `pkill -f` 重启进程。** toybox 的 `killall` 按 comm 匹配，comm 被截到
+  15 个字符（`com.android.systemui` 有 20 个）；`pkill -f com.miui.home` 会匹配到我们自己那条
+  命令行，把自己的 shell 杀掉。用 `pidof` 拿 pid 再 `kill`，让系统自己把进程拉回来。
+- **「先读输出再 `waitFor(timeout)`」的超时是假的。** 读输出会阻塞到子进程关管道，
+  su 在等用户点「允许」时线程永远卡在读上。输出必须在独立线程里读（`ui/RootShell`）。
 
 ## 五、别做的事
 

@@ -22,8 +22,8 @@
 
 | 部分 | 状态 | 说明 |
 |---|---|---|
-| 运动引擎（`core/`） | **可用，已测** | 纯 Java、无 Android 依赖，主机上 65 项断言 + 46 项独立重算，全部通过 |
-| 运动演示（app 内） | **可用，按文章复刻** | 24 行网格、8 个情境、慢放、逐行显示，图 3/6/7/11 的现象都能切换着看 |
+| 运动引擎（`core/`） | **可用，已测** | 纯 Java、无 Android 依赖，主机上 107 项断言 + 46 项独立重算，全部通过 |
+| 运动演示（app 内） | **可用，1.4.0 起可实操** | 24 行网格、8 个预设情境（脚本的手指）、慢放、逐行显示；也能自己上手：点图标打开、按住拖动关闭、飞行途中再按住就是打断、多开几个看并行 |
 | 加法偏移（默认开） | **可用** | 松手速度补进系统曲线，不依赖任何固件类名；Δv 可忽略时明确记一行 |
 | 接管打开动画（默认开） | **实验性** | 过渡检测触发（点图标也会），终点取全屏，用弹簧直接驱动图层矩阵 |
 | system_server 注入（默认开） | **可用，1.3.0 新增** | 窗口过渡的矩阵是窗口管理器在 system_server 里写的 —— 1.3.0 之前作用域里没有它，模块根本看不到那段写入 |
@@ -59,13 +59,18 @@ adb install -r HyperMotion.apk
 子进程（如 `com.miui.home:recents`）不会被注入。勾完重启对应进程：
 
 ```sh
-adb shell su -c 'killall com.miui.home'
-adb shell su -c 'killall com.android.systemui'
+adb shell su -c 'kill -9 $(pidof com.miui.home)'
+adb shell su -c 'kill -9 $(pidof com.android.systemui)'
 # system_server 没法单独重启 —— 这部分要重启手机
 ```
 
-设置页的**「重启作用域」**按钮做的是同一件事（自动探测 7 条 `su` 路径、三种写法，
-拿不到 root 时退到结束后台进程并把原因说清楚），不用连电脑。
+别用 `killall`：toybox 的 `killall` 按进程名（comm）匹配，而 comm 被截到 15 个字符，
+`com.android.systemui` 有 20 个，必然「找不到进程」；`pkill -f com.miui.home` 更糟 ——
+它会匹配到你自己那条命令行，把 shell 一起杀掉。
+
+设置页的**「重启作用域」**按钮做的是同一件事：先 `pidof` 拿 pid 再 `kill`，让系统自己把桌面与
+SystemUI 拉回来；杀不动时退到 `am force-stop`。它会自动探测 7 条 `su` 路径 × 3 种写法，
+超时是真的（输出在独立线程里读），拿不到 root 时退到结束后台进程，并把每个包的结果说清楚。
 
 建议先开 app 里的**「运动演示」**：它跑的是同一套引擎，不重启、不注入就能确认加速度曲线、
 落地时机、掉头时有没有停顿是不是你要的。
@@ -76,7 +81,7 @@ adb shell su -c 'killall com.android.systemui'
 |---|---|
 | 没有心跳 | 模块没启用 / 框架不是 API 102 / 进程没重启。先点「重启作用域」 |
 | 桌面与系统界面有心跳，`system` 没有 | 作用域里没勾 `system`，或勾了没重启手机 |
-| 有心跳，写入 0 | 过渡既不走 `setMatrix`/`setPosition` 也不走 `setGeometry` —— 这条固件把过渡写在别处 |
+| 有心跳，写入 0 | 过渡不在我们认领的那七个写入点里（1.4.0 起含 `setMatrix` 的三个重载与 `setScale`）—— 这条固件把过渡写在别处 |
 | 写入很多，修正 0 且 Δv 很小 | 系统的曲线本来就带着手指速度，没有可修的东西 |
 | 修正 > 0 但仍然「看不出」 | 看 Δv 的大小：几十 px/s 的交接确实几乎看不见 |
 
@@ -106,21 +111,24 @@ apk/src/java/io/github/mogrowang/hypermotion/
 │   ├── WindowMotion      每行一个完整窗口；可打断、可反转、同时落地（行数可配：9 或 24）
 │   ├── FlightRecord      每段飞行各自的记录 + 代号（丢弃迟到的通知）
 │   └── MotionController  把上面串成每帧一条流水线
+│   └── GestureProgress   实操手势：手指位置 → 进度、松手回不回家（分母带符号）
 ├── rt/       运行时：观察触摸与图层写入、帧驱动、加法偏移、接管、合成器事务
+│   ├── WritePoints       事务写入点的分类表：setMatrix 的三个重载 + setScale + position/alpha/geometry
+│   └── Reentry           三参 setMatrix 转发出来的调用不算第二次（否则偏移被叠两遍）
 ├── xposed/   API 102 入口（Module）、失败即降级的 hook 包装、按实证等级分层的目标解析
-│   ├── TransactionHooks  setMatrix / setPosition / setGeometry / setAlpha —— 三个作用域共用
+│   ├── TransactionHooks  按 WritePoints 认领全部重载 —— 三个作用域共用
 │   ├── LauncherHooks     桌面与系统界面：委托给 TransactionHooks
 │   └── SystemServerHooks system_server：只挂事务，不碰触摸、不引用任何 ROM 私有类
-└── ui/       M3 Expressive 设置页 + 按文章复刻的运动演示
+└── ui/       M3 Expressive 设置页 + 可实操的运动演示
     ├── SettingsActivity  基础（预设 / 速度 / 跟手强度 / 变形 / 重启作用域）+ 折叠的高级设置
-    ├── RootShell         7 条 su 路径 × 3 种写法，带超时与 stderr，拿不到 root 时明确报原因
-    └── DemoActivity      24 行网格的本地复刻，任何异常都画在屏幕上而不是闪退
+    ├── RootShell         pidof + kill 重启进程；7 条 su 路径 × 3 种写法，超时是真的
+    └── DemoActivity      预设情境（脚本的手）+ 自己上手（真手指），任何异常都画在屏幕上
 
 apk/libs/     libxposed API 102（compileOnly，绝不进 APK；构建与 CI 都有检查）
 apk/keys/     固定的调试密钥对（故意进仓库：签名固定才能覆盖安装，见 signing/README.md）
 apk/src/resources/META-INF/xposed/   module.prop / java_init.list / scope.list
 ksu-hypermotion/  SurfaceFlinger 补丁模块 + genie 着色器 + 按内容打补丁的工具
-tools/        主机测试：HostTest.java（65 项）、verify_motion.py（46 项）
+tools/        主机测试：HostTest.java（107 项）、verify_motion.py（46 项）、fakes/（假的事务类型）
 docs/         架构对照（文章每节 → 哪段代码）、HyperOS 3 适配笔记
 ```
 
@@ -153,8 +161,8 @@ docs/         架构对照（文章每节 → 哪段代码）、HyperOS 3 适配
 ```
 装入 com.miui.home（HyperOS …）          ← 框架注入成功
 system_server 已注入：Android 36          ← 重启手机后才有；没有它就看不到窗口过渡
-已挂 tx.setMatrix                         ← 真正干活的 hook 装上了
-松手 layer=… v=(…) px/s                  ← 松手时找到了正在动的图层
+事务写入点：挂上 N / 认出 M               ← 1.4.0 起按重载逐个挂，N 应该等于 M
+检测到打开过渡，开始接管                  ← 接管真的开始了（点图标也会走到这里）
 ```
 
 缺哪一行，对应的问题在 `docs/HYPEROS3.md` 的「开了没效果怎么定位」表里。
@@ -187,10 +195,12 @@ system_server 已注入：Android 36          ← 重启手机后才有；没有
 ./tools/host_test.sh
 ```
 
-- `HostTest.java`（65 项）：跑真正要发货的那份 Java —— 闭式解、重定目标连续性、幅值单调、
+- `HostTest.java`（107 项）：跑真正要发货的那份 Java —— 闭式解、重定目标连续性、幅值单调、
   滞回对噪声、二次拟合消偏差、有界时钟、1.26% 屏幕宽的拟合残差、打断时位置与速度连续、
-  仲裁优先级、一条完整上滑跑 120 帧，以及 1.3.0 补的两组回归：24 行网格不越界、
-  图层空间的变形拟合。
+  仲裁优先级、一条完整上滑跑 120 帧；1.3.0 补的两组回归（24 行网格不越界、图层空间的变形拟合）；
+  1.4.0 补的四组：事务写入点的分类表（漏一个重载就是「没效果」）、重入守卫、
+  root 命令（假的 su 脚本：`-c` / stdin / 卡住超时 / 失败原因 / 重启进程的三种回传）、
+  实操手势的进度与回家判据。
 - `verify_motion.py`（46 项）：用 Python 独立重算文章里的每一个数 —— λ = 13.8629、
   T95 = 216.1 ms、ω = 1.58λ、到达 90/95/99% 为 177/216/302 ms、A² 单调不增、
   39.2 ms 滞后被扣下。

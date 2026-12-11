@@ -346,31 +346,36 @@ public final class SettingsActivity extends Activity {
     /**
      * 重启作用域。改完开关必须让目标进程重新加载模块，否则新值读不到。
      *
-     * <p>走 {@link RootShell}：多条路径、三种写法都试一遍，失败原因读回来看。
-     * 没有 root 时退到 {@code killBackgroundProcesses} —— 它只结束后台进程，桌面多半能重来，
-     * SystemUI 不一定；界面上把这一点说清楚，而不是只弹一句「su 不可用」。
+     * <p>走 {@link RootShell#restartProcess}：先 {@code pidof} 拿 pid 再 {@code kill}，
+     * 让系统自己把桌面与 SystemUI 拉回来；杀不动时退到 {@code am force-stop}。
+     * 1.3.0 那条 {@code killall … || pkill -f …} 的命令在很多机器上必然失败（comm 被截到
+     * 15 字符、{@code pkill -f} 会匹配到自己那条命令行），而且把超时做成了假的 ——
+     * 详见 {@link RootShell} 的类注释。
+     *
+     * <p>拿不到 root 时退到 {@code killBackgroundProcesses}，并在提示里说清楚它只能结束后台进程。
      */
     private void restartScope() {
-        final String command = "(killall com.android.systemui 2>/dev/null"
-                + " || pkill -f com.android.systemui);"
-                + "(killall com.miui.home 2>/dev/null"
-                + " || pkill -f com.miui.home"
-                + " || am force-stop com.miui.home)";
         toast("正在重启作用域…");
         new Thread(new Runnable() {
             public void run() {
-                String msg;
-                RootShell.Result r = RootShell.run(command);
-                if (r.ok()) {
-                    msg = "已重启桌面与系统界面（" + r.via + "）\n"
-                            + "system_server 里的改动要重启手机才生效";
-                } else {
-                    String fallback = killInBackground();
-                    msg = "root 不可用：" + r.message() + "\n" + fallback
-                            + "\n完整重启请在 root 管理器里授权后重试，或手动执行："
-                            + RootShell.manualHint(command);
+                StringBuilder msg = new StringBuilder();
+                boolean anyFailed = false;
+                for (String pkg : new String[]{"com.miui.home", "com.android.systemui"}) {
+                    RootShell.Result r = RootShell.restartProcess(pkg);
+                    msg.append(shortName(pkg)).append('：')
+                            .append(r.ok() ? r.output : r.message()).append('\n');
+                    if (!r.ok()) {
+                        anyFailed = true;
+                    }
                 }
-                final String text = msg;
+                if (anyFailed) {
+                    msg.append(killInBackground()).append('\n');
+                    msg.append("仍不行就在 root 管理器的终端里执行：\n")
+                            .append(RootShell.manualHint("kill -9 $(pidof com.miui.home)"))
+                            .append('\n');
+                }
+                msg.append("system_server 里的改动要重启手机才生效");
+                final String text = msg.toString();
                 runOnUiThread(new Runnable() {
                     public void run() {
                         android.widget.Toast.makeText(SettingsActivity.this, text,
@@ -380,6 +385,11 @@ public final class SettingsActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    private static String shortName(String pkg) {
+        int dot = pkg.lastIndexOf('.');
+        return dot < 0 ? pkg : pkg.substring(dot + 1);
     }
 
     /** 没有 root 时的兜底：结束后台进程（需要 KILL_BACKGROUND_PROCESSES，manifest 里已声明）。 */
