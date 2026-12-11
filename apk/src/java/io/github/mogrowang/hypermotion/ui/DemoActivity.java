@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.Window;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 
@@ -34,10 +33,48 @@ public final class DemoActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         m = new M3(this);
-        requestWindowFeature(Window.FEATURE_NO_TITLE);
-        getWindow().setStatusBarColor(0xFF131317);
-        getWindow().setNavigationBarColor(0xFF131317);
-        setContentView(build());
+        try {
+            setContentView(build());
+        } catch (Throwable t) {
+            // 演示页是个诊断工具，它自己崩掉就什么都查不了了。把栈原样摊在屏幕上，
+            // 同时写 logcat（tag HyperMotion），至少能拿到可复现的信息。
+            android.util.Log.e("HyperMotion", "演示页初始化失败", t);
+            setContentView(fallback(t));
+        }
+    }
+
+    /** 出错时的兜底页：把异常栈画出来，而不是闪退。 */
+    private View fallback(Throwable t) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(0xFF131317);
+        box.setPadding(m.dp(20), m.dp(40), m.dp(20), m.dp(20));
+
+        android.widget.TextView title = new android.widget.TextView(this);
+        title.setText("演示页没能起来");
+        title.setTextColor(0xFFFF8A8A);
+        title.setTextSize(18);
+        box.addView(title);
+
+        android.widget.TextView hint = new android.widget.TextView(this);
+        hint.setText("把下面这段发给开发者就够了。桌面上的功能不受影响。");
+        hint.setTextColor(0xFF9AA3B2);
+        hint.setTextSize(13);
+        hint.setPadding(0, m.dp(10), 0, m.dp(12));
+        box.addView(hint);
+
+        java.io.StringWriter sw = new java.io.StringWriter();
+        t.printStackTrace(new java.io.PrintWriter(sw));
+        android.widget.TextView trace = new android.widget.TextView(this);
+        trace.setText(sw.toString());
+        trace.setTextColor(0xFFD8DEE9);
+        trace.setTextSize(11);
+        trace.setTypeface(android.graphics.Typeface.MONOSPACE);
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(trace);
+        box.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return box;
     }
 
     private View build() {
@@ -137,7 +174,11 @@ public final class DemoActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (view != null) {
-            view.start();
+            try {
+                view.start();
+            } catch (Throwable t) {
+                android.util.Log.e("HyperMotion", "演示页启动失败", t);
+            }
         }
     }
 }

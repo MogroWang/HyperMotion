@@ -48,6 +48,7 @@ public final class MotionRuntime {
     private final MotionSpec spec = new MotionSpec();
 
     private int errors;
+    private long lastDiag;
     private boolean degraded;
     private String degradedReason;
     private String hyperOs = "unknown";
@@ -152,8 +153,35 @@ public final class MotionRuntime {
             spec.scaleResponse = prefs.scaleResponse();
             spec.layoutResponse = prefs.layoutResponse();
             layerWatch.frame(clock.timeNanos());
+            diagTick(now);
         } catch (Throwable t) {
             fail("帧处理异常", t);
+        }
+    }
+
+    /**
+     * 每秒把一组计数写进远程设置。
+     *
+     * <p>这是「开了没效果」唯一能被证伪的办法：注入进程在桌子那头，用户在手机这头。
+     * 把「看到了多少次图层写入、松手几次、修正几次、Δv 多大」写进设置界面能读到的地方，
+     * 才能区分三种完全不同的情况 —— 没注入、注入了但看不到写入、看到了但 Δv 本来就接近 0。
+     */
+    private void diagTick(long now) {
+        if (now - lastDiag < 1_000_000_000L) {
+            return;
+        }
+        lastDiag = now;
+        android.content.SharedPreferences sp = prefs.raw();
+        if (sp == null) {
+            return;
+        }
+        try {
+            sp.edit()
+                    .putLong("diag." + kind.pkg + ".beat", System.currentTimeMillis())
+                    .putString("diag." + kind.pkg + ".text", report())
+                    .apply();
+        } catch (Throwable ignored) {
+            // 远程设置不可写时静默失败，不影响功能。
         }
     }
 

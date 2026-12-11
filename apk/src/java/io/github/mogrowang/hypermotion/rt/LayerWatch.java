@@ -113,6 +113,12 @@ public final class LayerWatch {
     private long lastReleaseTau;
     private int corrections;
     private int takeovers;
+    private int writes;
+    private int geometryWrites;
+    private long lastGeometryReal;
+    private int releases;
+    private int skips;
+    private double lastDeltaV;
 
     public void setPrefs(Prefs p) {
         this.prefs = p;
@@ -142,6 +148,46 @@ public final class LayerWatch {
         return corrections;
     }
 
+    /** 观察到的图层写入次数（setMatrix / setPosition / setAlpha 合计）。 */
+    public int writes() {
+        return writes;
+    }
+
+    /** setGeometry 的写入次数。这条路径本版只观察、不接管，但它能解释「为什么没效果」。 */
+    public int geometryWrites() {
+        return geometryWrites;
+    }
+
+    /**
+     * 观察 {@code Transaction.setGeometry}：有些过渡把位置/缩放写在源裁剪与目标帧上，
+     * 而不是矩阵。这条路径本版不改写（矩阵的偏移量纲套不到目标帧上），但记下来，
+     * 松手时如果只看到它，日志就能直接说清楚。
+     */
+    public void onGeometry(long id, android.graphics.Rect src, android.graphics.Rect dst,
+                           long real) {
+        geometryWrites++;
+        lastGeometryReal = real;
+        if (dst != null && src != null && src.width() > 0) {
+            float scale = (float) dst.width() / src.width();
+            HLog.v(String.format("setGeometry #%d scale=%.3f dst=(%d, %d, %d, %d)",
+                    id, scale, dst.left, dst.top, dst.right, dst.bottom));
+        }
+    }
+
+    public int releases() {
+        return releases;
+    }
+
+    /** 松手时找不到目标图层的次数。这个数一直涨，说明过渡不在我们能看到的写入里。 */
+    public int skips() {
+        return skips;
+    }
+
+    /** 最近一次交接的速度差的绝对值（px/s）。 */
+    public double lastDeltaV() {
+        return lastDeltaV;
+    }
+
     public int takeovers() {
         return takeovers;
     }
@@ -156,6 +202,7 @@ public final class LayerWatch {
     }
 
     public void onMatrix(long id, Matrix matrix, float[] float9, long real) {
+        writes++;
         Track t = track(id, real);
         float[] v = new float[9];
         if (float9 != null && float9.length >= 9) {
@@ -178,6 +225,7 @@ public final class LayerWatch {
     }
 
     public void onPosition(long id, float x, float y, long real) {
+        writes++;
         Track t = track(id, real);
         t.x = x;
         t.y = y;
@@ -189,6 +237,7 @@ public final class LayerWatch {
     }
 
     public void onAlpha(long id, float a, long real) {
+        writes++;
         Track t = track(id, real);
         t.alpha = a;
         t.hasWrite = true;
@@ -323,9 +372,16 @@ public final class LayerWatch {
     public void onRelease(long real, long tau) {
         Track hot = hottest(real);
         lastReleaseTau = tau;
+        releases++;
         if (hot == null) {
+            skips++;
             pending.valid = false;
-            HLog.v("松手：没有正在动的图层，不介入");
+            if (real - lastGeometryReal < 80_000_000L) {
+                HLog.w("松手：这段时间只有 setGeometry 写入 —— 过渡走的是目标帧那条路径，"
+                        + "本版不接管它（矩阵偏移套不到目标帧上）");
+            } else {
+                HLog.v("松手：没有正在动的图层，不介入");
+            }
             return;
         }
         double vx = hot.vx();
@@ -395,6 +451,7 @@ public final class LayerWatch {
         double dvs = pending.vPreScale - vRomScale;
         pending.valid = false;
 
+        lastDeltaV = Math.hypot(dvx, dvy);
         if (Math.abs(dvx) < 8 && Math.abs(dvy) < 8 && Math.abs(dvs) < 0.004) {
             HLog.v("Δv 可以忽略（系统的曲线本来就跟手），不介入");
             return;
@@ -478,9 +535,14 @@ public final class LayerWatch {
     /** 诊断用的一行摘要。 */
     public String describe() {
         StringBuilder b = new StringBuilder();
-        b.append("图层 ").append(tracks.size())
-                .append("，修正 ").append(corrections).append(" 次")
-                .append("，接管 ").append(takeovers).append(" 次");
+        b.append("写入 ").append(writes)
+                .append("（其中 setGeometry ").append(geometryWrites).append("）")
+                .append("｜松手 ").append(releases)
+                .append("（无目标 ").append(skips).append("）")
+                .append("｜修正 ").append(corrections)
+                .append("｜接管 ").append(takeovers)
+                .append("｜Δv ").append(String.format("%.0f", lastDeltaV)).append(" px/s")
+                .append("｜图层 ").append(tracks.size());
         if (offset.active()) {
             b.append("｜偏移 dx=").append(String.format("%.1f", offset.dx()))
                     .append(" dy=").append(String.format("%.1f", offset.dy()))

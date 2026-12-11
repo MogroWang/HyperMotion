@@ -426,6 +426,9 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             w.g = (float) Genie.g(iconCy(icon), full);
             // 打开时慢行贴着图标，符号与关闭时相反
             w.motion.start(iconRect(icon), full, 0, 0, 0, tau, params, -w.g, true, spec);
+            // start() 只摆好弹簧，不更新网格缓存；不求值的话第一帧会拿全 0 的 ws/cs/ys
+            // 去建渐变色标（退化几何，画出来是一堆零宽的行）。
+            w.motion.evaluate(tau, spec);
             w.opening = true;
         }
     }
@@ -445,6 +448,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
                 w.icon = icon;
                 w.opening = false;
                 w.motion.start(full, iconRect(icon), 0, 0, 0, tau, params, 0, false, spec);
+                w.motion.evaluate(tau, spec);
                 return i;
             }
         }
@@ -737,6 +741,9 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             }
             if (showRows) {
                 y1 -= Math.max(1f, m.dpf(1.1f));
+            }
+            if (halfW < 0.5f || y1 - y0 < 0.5f) {
+                continue;
             }
             fill.setShader(new LinearGradient(cx - halfW, y0, cx + halfW, y1,
                     0xFFF4F7FF, 0xFFDDE4F3, Shader.TileMode.CLAMP));

@@ -357,7 +357,18 @@ final class M3 {
             this.m = m;
             this.on = initial;
             pos.start(initial ? 1 : 0, 0, initial ? 1 : 0, 0L, response, 1.0);
+            // 之前这里只 setClickable(true) 却没给点击监听：触摸被这个 View 吃掉，
+            // performClick 什么也不做，于是「只有点文字区域才有反应」。
             setClickable(true);
+            setFocusable(true);
+            setMinimumWidth(m.dp(52));
+            setMinimumHeight(m.dp(40));
+            setOnClickListener(new OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    toggle();
+                }
+            });
         }
 
         void toggle() {

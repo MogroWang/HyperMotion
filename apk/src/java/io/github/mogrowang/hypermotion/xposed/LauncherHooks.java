@@ -113,6 +113,29 @@ public final class LauncherHooks {
             HLog.v("没有 setPosition(SurfaceControl, float, float)");
         }
 
+        // setGeometry(sc, src, dst, orientation)：有些过渡把位置与缩放写在目标帧上。
+        // 这条路径本版只观察（见 LayerWatch.onGeometry），但它能解释「为什么没效果」。
+        try {
+            final Method setGeometry = tx.getMethod("setGeometry", SurfaceControl.class,
+                    android.graphics.Rect.class, android.graphics.Rect.class, int.class);
+            hooks.hook(setGeometry, "tx.setGeometry", "Transaction.setGeometry",
+                    new Hooks.Body() {
+                        @Override
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            SurfaceControl sc = (SurfaceControl) chain.getArg(0);
+                            if (sc != null) {
+                                watch.onGeometry(Sf.layerId(sc),
+                                        (android.graphics.Rect) chain.getArg(1),
+                                        (android.graphics.Rect) chain.getArg(2),
+                                        System.nanoTime());
+                            }
+                            return chain.proceed();
+                        }
+                    });
+        } catch (Throwable t) {
+            HLog.v("没有 setGeometry(SurfaceControl, Rect, Rect, int)");
+        }
+
         // setAlpha(sc, alpha)：窗口淡入淡出。
         try {
             final Method setAlpha = tx.getMethod("setAlpha", SurfaceControl.class, float.class);

@@ -68,13 +68,14 @@ public final class Prefs {
     }
 
     /**
-     * 接管打开动画（矩阵级，目标 = 全屏）：<b>默认关</b>。
+     * 接管打开动画（矩阵级，目标 = 全屏）：默认开 —— 加法偏移在很多 ROM 上 Δv ≈ 0，
+     * 看不出任何变化，而打开应用是唯一终点已知的情形，接管才能真的替换掉系统曲线。
      *
      * <p>它是真正「替换」动画的那条路，也最容易误伤 —— 认错图层窗口就会飞错地方。
      * 所以放在开关后面，由使用者自己承担。
      */
     public boolean takeover() {
-        return bool(K_TAKEOVER, false);
+        return bool(K_TAKEOVER, true);
     }
 
     public boolean genie() {

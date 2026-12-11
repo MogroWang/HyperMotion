@@ -22,8 +22,8 @@ WORK="$OUT/build"
 MIN_SDK=34
 TARGET_SDK=36
 # 版本号可被环境变量覆盖，CI 里按 tag 注入（v1.2.3 → 1.2.3）
-VERSION_NAME="${HYPERMOTION_VERSION:-1.1.0}"
-VERSION_CODE="${HYPERMOTION_VERSION_CODE:-110}"
+VERSION_NAME="${HYPERMOTION_VERSION:-1.2.0}"
+VERSION_CODE="${HYPERMOTION_VERSION_CODE:-120}"
 
 # ---------------------------------------------------------------- 环境
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"

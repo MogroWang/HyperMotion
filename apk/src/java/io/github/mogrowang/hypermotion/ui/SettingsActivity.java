@@ -23,6 +23,7 @@ public final class SettingsActivity extends Activity {
 
     private M3 m;
     private SharedPreferences sp;
+    private TextView diagView;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -79,8 +80,8 @@ public final class SettingsActivity extends Activity {
                     }
                 }));
         motion.addView(m.divider());
-        motion.addView(m.row("接管打开动画（实验）", "用弹簧驱动图层矩阵，终点取全屏。认错图层会飞错地方，默认关",
-                bool(Prefs.K_TAKEOVER, false), new M3.Compound() {
+        motion.addView(m.row("接管打开动画", "用弹簧直接驱动图层矩阵，终点取全屏。加法偏移在很多 ROM 上 Δv≈0 看不出变化，只有它才真的替换曲线",
+                bool(Prefs.K_TAKEOVER, true), new M3.Compound() {
                     public void onChanged(boolean v) {
                         write(Prefs.K_TAKEOVER, v);
                     }
@@ -182,6 +183,26 @@ public final class SettingsActivity extends Activity {
                 }));
         col.addView(verify);
 
+        // ---- 诊断
+        col.addView(m.section("诊断"));
+        LinearLayout diag = m.card(m.surfaceHigh);
+        diag.addView(m.gap(m.dp(8)));
+        diagView = m.mono("读取中…");
+        diag.addView(diagView);
+        TextView dh = m.text("每秒一次心跳。看不到心跳说明注入没成功；有心跳但「写入 0」说明"
+                + "过渡不在我们能看到的那条路径上；写入很多但「修正 0」说明 Δv 本来就接近 0。",
+                11.5f, m.onSurfaceVariant, 400);
+        dh.setPadding(0, m.dp(8), 0, m.dp(12));
+        diag.addView(dh);
+        diag.addView(m.button("重启作用域（桌面 + 系统界面）", m.primary, m.onPrimary,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        restartScope();
+                    }
+                }));
+        diag.addView(m.gap(m.dp(12)));
+        col.addView(diag);
+
         // ---- 作用域
         col.addView(m.section("作用域"));
         LinearLayout scope = m.card(m.surfaceHigh);
@@ -212,6 +233,61 @@ public final class SettingsActivity extends Activity {
         col.addView(foot);
 
         return scroll;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshDiag();
+    }
+
+    /** 从远程设置里读注入进程写下的心跳与计数。 */
+    private void refreshDiag() {
+        if (diagView == null) {
+            return;
+        }
+        StringBuilder b = new StringBuilder();
+        long now = System.currentTimeMillis();
+        for (String pkg : new String[]{"com.miui.home", "com.android.systemui"}) {
+            long beat = sp.getLong("diag." + pkg + ".beat", 0);
+            String text = sp.getString("diag." + pkg + ".text", null);
+            b.append(pkg).append('\n');
+            if (beat == 0) {
+                b.append("  未检测到心跳 —— 模块没启用、框架不是 API 102，或者进程没重启\n");
+            } else {
+                long age = (now - beat) / 1000;
+                b.append("  ").append(age).append(" 秒前").append(text == null ? "" : "\n  " + text.replace("\n", "\n  ")).append('\n');
+            }
+        }
+        diagView.setText(b.toString());
+    }
+
+    /**
+     * 重启作用域。改完开关必须让目标进程重新加载模块，否则新值读不到。
+     * 走 su：模块本身是 root 场景，这个前提总归成立。
+     */
+    private void restartScope() {
+        new Thread(new Runnable() {
+            public void run() {
+                String out;
+                try {
+                    Process p = Runtime.getRuntime().exec(new String[]{
+                            "su", "-c", "killall com.android.systemui; killall com.miui.home"});
+                    int code = p.waitFor();
+                    out = code == 0 ? "已重启桌面与系统界面" : "命令退出码 " + code;
+                } catch (Throwable t) {
+                    out = "需要 root：su 不可用（" + t.getClass().getSimpleName() + "）";
+                }
+                final String msg = out;
+                runOnUiThread(new Runnable() {
+                    public void run() {
+                        android.widget.Toast.makeText(SettingsActivity.this, msg,
+                                android.widget.Toast.LENGTH_LONG).show();
+                        refreshDiag();
+                    }
+                });
+            }
+        }).start();
     }
 
     // ---------------------------------------------------------------- 小工具
