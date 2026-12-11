@@ -1,0 +1,24 @@
+# 构建产物
+out/
+*.apk
+*.zip
+!docs/*.png
+
+# 签名（绝不上传）
+signing/*
+!signing/README.md
+*.jks
+*.keystore
+signing/password
+
+# 系统镜像与抓包（体积大、且是别人固件的东西）
+*.bin
+surfaceflinger
+*.so
+stock/
+
+# 编辑器 / 系统
+.DS_Store
+.idea/
+*.iml
+.vscode/

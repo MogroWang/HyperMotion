@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HyperMotion</string>
+    <string name="demo_name">运动演示</string>
+    <string name="xposed_description">为 HyperOS 3 的手势动画换成会带手指速度的临界阻尼弹簧：连贯、可打断、可并行。需要 root + LSPosed / Vector；变形部分另需配套的 SurfaceFlinger 补丁模块。</string>
+</resources>

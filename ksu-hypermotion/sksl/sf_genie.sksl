@@ -1,0 +1,115 @@
+// HyperMotion · 窗口变形（genie）着色器
+//
+// 这段 SkSL 取代 SurfaceFlinger 原有的「列表过滚动拉伸」着色器，逐图层生效。选它的原因在文章里：
+// 合成器里已经有一个逐图层的着色器，参数由 SurfaceControl.Transaction#setStretchEffect 设置，
+// 与图层的矩阵、裁剪在同一个事务里生效 —— 正是「应当同时出现的变化放进同一个事务」要的性质。
+//
+// ---- 参数打包（HyperMotion.apk 的 rt/Sf.java 按同一张表写入）
+//
+//   setStretchEffect(sc,
+//       width, height,                 // 不用，传 0
+//       vectorX, vectorY,              // 顶行宽度 wTop、顶行中心偏移 cTop（以矩形宽度为单位）
+//       maxAmountX, maxAmountY,        // maxAmountX = −1 表示这一帧画 genie；maxAmountY = 混合符号
+//       childL, childT, childR, childB // 底行宽度 wBottom、底行中心偏移 cBottom、圆角半径 px、k
+//   )
+//
+//   uniform                  ← 字段
+//   uDistanceStretchedX      ← maxAmountX        −1 = genie
+//   uDistanceStretchedY      ← maxAmountY        > 0 为 √u，< 0 为 1 − √(1 − u)
+//   uOverscrollX             ← vectorX           wTop
+//   uOverscrollY             ← vectorY           cTop
+//   uDistDiffX               ← childRelativeLeft wBottom
+//   uDistDiffY               ← childRelativeTop  cBottom
+//   uStretchAffectedDistX    ← childRelativeRight  radius
+//   uStretchAffectedDistY    ← childRelativeBottom k（内容高度 / 矩形高度）
+//   uInverseDistanceStretchedX ← 图层的显示缩放（只用于抗锯齿）
+//
+//   外接矩形 L,T,W,H 取图层自身的 viewport（0, 0, viewportWidth, viewportHeight）：
+//   变形画在图层自己的坐标系里，所以子图层（视频所在的 SurfaceView）不会因为父子偏移被
+//   裁错位置。
+//
+// ⚠ 上面「哪个字段落到哪个 uniform」是按 AOSP 的字段语义推出来的<b>假设</b>。不同固件的
+//   SurfaceFlinger 可能绑到别的名字上。tools/sf_patch.py 会先把原厂着色器打印出来供核对；
+//   对不上会表现为形状不对（不是崩溃），把模块 disable 即回到原厂。
+//
+// ---- 数学（与文章一致）
+//
+//   u    = (p.y − T) / H
+//   φ    = blend > 0 ? √u : 1 − √(1 − u)
+//   w(u) = (1 − φ)·wTop + φ·wBottom
+//   c(u) = (1 − φ)·cTop + φ·cBottom
+//   x'   = ((p.x − L)/W − ½ − c(u)) / w(u) + ½
+//
+// x' ∈ [0,1] 的像素在窗口内，从内容的 (x', u) 取色；边缘按圆角矩形的距离场在一个输出像素内
+// 抗锯齿；x' 在 [0,1] 之外直接丢弃 —— 窗口窄下去时两侧被「倒进」图标里，露出的部分不该有内容。
+
+uniform shader uContentTexture;
+uniform float uStretchAffectedDistX;
+uniform float uStretchAffectedDistY;
+uniform float uDistanceStretchedX;
+uniform float uDistanceStretchedY;
+uniform float uInverseDistanceStretchedX;
+uniform float uDistDiffX;
+uniform float uDistDiffY;
+uniform float uOverscrollX;
+uniform float uOverscrollY;
+uniform float viewportWidth;
+uniform float viewportHeight;
+
+float pxScale() {
+  // 图层像素 → 输出像素的比例，只用于抗锯齿。SF 在拉伸分支里也是这么用的。
+  return uInverseDistanceStretchedX > 0.0 ? 1.0 / uInverseDistanceStretchedX : 1.0;
+}
+
+half4 main(float2 p) {
+  // 不是 genie 的那一帧（列表过滚动等）原样放行。
+  // 代价：原厂的过滚动拉伸效果没有了 —— 换成一直恒等。宁可少一个效果，
+  // 也不要在别人的帧上画错形状。
+  if (uDistanceStretchedX >= 0.0) {
+    return uContentTexture.eval(p);
+  }
+
+  float L = 0.0;
+  float T = 0.0;
+  float W = viewportWidth;
+  float H = viewportHeight;
+  if (W <= 0.0 || H <= 0.0) {
+    return uContentTexture.eval(p);
+  }
+
+  float blend = uDistanceStretchedY >= 0.0 ? 1.0 : -1.0;
+  float u = clamp((p.y - T) / H, 0.0, 1.0);
+  float phi = blend > 0.0 ? sqrt(u) : 1.0 - sqrt(1.0 - u);
+
+  float wTop = uOverscrollX;
+  float cTop = uOverscrollY;
+  float wBot = uDistDiffX;
+  float cBot = uDistDiffY;
+
+  float w = max(mix(wTop, wBot, phi), 0.001);
+  float c = mix(cTop, cBot, phi);
+
+  float xs = ((p.x - L) / W - 0.5 - c) / w + 0.5;
+  if (xs < 0.0 || xs > 1.0) {
+    return half4(0.0);
+  }
+
+  float dx = min(xs, 1.0 - xs) * w * W;
+  float dy = min(p.y - T, T + H - p.y);
+  float d = min(dx, dy);
+  float r = min(uStretchAffectedDistX, min(0.5 * min(wTop, wBot) * W, 0.5 * H));
+
+  // 角上：到圆角的距离。形状比两个半径还窄时半径自己收缩，各行一致。
+  if (dx < r && dy < r) {
+    d = r - length(float2(r - dx, r - dy));
+  }
+
+  float a = clamp(d * pxScale() + 0.5, 0.0, 1.0);
+  if (a <= 0.0) {
+    return half4(0.0);
+  }
+
+  float k = uStretchAffectedDistY > 0.0 ? uStretchAffectedDistY : 1.0;
+  float2 q = float2(L + clamp(xs, 0.0, 1.0) * W, T + u * k * H);
+  return uContentTexture.eval(q) * a;
+}

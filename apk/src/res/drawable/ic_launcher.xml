@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 图标：一条临界阻尼弹簧的位移曲线，末端落在一个点（到位） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#2F6BFF"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:pathData="M22,74 C34,74 38,58 44,46 C50,34 58,30 66,30 C74,30 78,34 82,36" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M78,44m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0" />
+</vector>

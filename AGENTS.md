@@ -1,0 +1,59 @@
+# AGENTS.md · 给接手的智能体
+
+这个仓库是把一篇系统级动画文章的<b>设计约束</b>实现成一个可安装的 Android 模块。
+如果你要改它，先读这三段，能省掉大半返工。
+
+## 一、这个项目的「真」
+
+**不要为了让功能看起来完整而伪造接入。** 仓库里有一条明确的界线：
+
+- `<b>能验证的</b>`：`core/` 全部、`tools/HostTest.java`、`tools/verify_motion.py`、
+  `ksu-hypermotion/tools/sf_patch.py --selftest`。这些必须在每次提交前跑过。
+- `<b>能跑但依赖设备的</b>`：`rt/`（加法偏移）、`xposed/`（hook）。写的时候守住「失败即降级」，
+  不要假设某台机器上一定解析得到某个类。
+- `<b>实验性的</b>`：`ksu-hypermotion/`（SurfaceFlinger 补丁）。文档里必须继续标成实验性，
+  除非有人在真机上跑通并留下了证据。
+
+如果新增一项功能依赖 HyperOS 的私有类名，把它加进 `xposed/Targets.java` 的候选表，并标上
+`Level.CANDIDATE`，同时在 `docs/HYPEROS3.md` 记录你是怎么找的。**不要**把猜测写成事实。
+
+## 二、改代码时不能破坏的性质
+
+这几条是文章的核心，测试里都有对应用例。改动前先看 `tools/HostTest.java` 里对应的断言。
+
+1. **弹簧必须闭式求值。** 不许改成逐帧积分。掉帧只应改变采样点，不改变轨迹。
+2. **重定目标必须保留速度。** `Spring.retarget` 先 `evaluate` 再 `start(value, velocity, ...)`，
+   顺序反了或漏传 velocity 就会在每次打断时掉速。
+3. **每个属性只有一个写入者。** 谁要改通道的值，只能走 `retarget` / `follow` / `jump`；
+   `jump` 必须带原因字符串。别在 hook 里直接写图层。
+4. **时钟要有界。** 所有求值用同一个 τ（`MotionClock.timeNanos()`）。别在别处用
+   `System.nanoTime()` 直接算动画时间。
+5. **到位判定用幅值。** `Spring.isSettled` 用 √(x²+(v/ω)²)，不要改成只看位移 —— 否则
+   高速经过目标时会误判到位。
+6. **收尾在推送之后。** `MotionController.frame` 里 `pendingFinish` 要放在 `listener.onFrame`
+   之后处理，这是「旧的表示在新的表示确认上屏后再移除」的落地。
+
+## 三、动手前
+
+```sh
+./tools/host_test.sh          # 纯 Java 断言 + Python 参考实现，都不碰手机
+./apk/build.sh                # 出 out/HyperMotion.apk（只需 Android SDK，不需要 Gradle）
+```
+
+改完必跑这两条。`apk/build.sh` 里有一步防御：如果编译期 Xposed 桩被打进了 APK，直接失败 ——
+那是运行时最隐蔽的一种崩法。
+
+## 四、风格
+
+- 注释写「为什么」，不写「做了什么」。代码已经说了做了什么。
+- 涉及文章结论的地方，注释里带上依据（公式、测量值、章节），方便下次对照。
+- 中文注释、英文标识符。对外文档用中文。
+- 不引第三方依赖。没有 AndroidX、没有 Kotlin、没有 Gradle —— 这是刻意的：模块的依赖只有
+  `android.jar`，多一层构建系统就多一处「在我机器上能编译」。
+
+## 五、别做的事
+
+- 不要为了让代码「看起来完整」而实现一个空壳功能然后声称它能用。
+- 不要在没有真机证据的情况下把「实验性」改成「已验证」。
+- 不要提交 `signing/`、`out/`、以及任何抓下来的固件 binary。
+- 不要碰 `personal_files_safety` 那类目录（Desktop / Downloads 等）；这个项目只需要仓库内的路径。

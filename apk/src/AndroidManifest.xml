@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.mogrowang.hypermotion">
+
+    <!-- LSPosed / Vector 用来判断模块的兼容版本 -->
+    <uses-sdk
+        android:minSdkVersion="34"
+        android:targetSdkVersion="36" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/HyperMotionTheme">
+
+        <activity
+            android:name=".ui.SettingsActivity"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".ui.DemoActivity"
+            android:exported="false"
+            android:label="@string/demo_name"
+            android:configChanges="orientation|screenSize|smallestScreenSize" />
+
+        <!-- ============ 旧版 Xposed（LSPosed / Vector 均兼容）声明 ============ -->
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="@string/xposed_description" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="93" />
+        <!-- 注入范围：桌面、SystemUI、system_server -->
+        <meta-data
+            android:name="xposedscope"
+            android:value="com.miui.home,com.android.systemui,android" />
+        <!-- 让注入进程能读到模块自己的设置文件 -->
+        <meta-data
+            android:name="xposedsharedprefs"
+            android:value="true" />
+    </application>
+</manifest>
