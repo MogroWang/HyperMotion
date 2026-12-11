@@ -103,8 +103,19 @@ public final class Genie {
         }
     }
 
-    private static double blend(int sign, double u) {
+    /** 混合函数 φ(u)：1 为 √u，−1 为 1 − √(1 − u)。着色器里那个 {@code blend} 参数就是它的符号。 */
+    public static double blendAt(int sign, double u) {
+        if (u <= 0) {
+            return 0;
+        }
+        if (u >= 1) {
+            return 1;
+        }
         return sign > 0 ? Math.sqrt(u) : 1.0 - Math.sqrt(1.0 - u);
+    }
+
+    private static double blend(int sign, double u) {
+        return blendAt(sign, u);
     }
 
     /**

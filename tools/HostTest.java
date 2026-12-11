@@ -569,6 +569,96 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         check("下半屏图标：向上甩不回家", !GestureProgress.goesHome(0.2f, -900.0, true));
         check("慢速松手不回家", !GestureProgress.goesHome(0.2f, -200.0, false));
 
+        System.out.println("\n19. 变形网格：两行模型 → 顶点（GenieMesh）");
+        // 不形变时顶点必须落在直线网格上：网格画错一像素，画面上就是整块内容偏移。
+        float[] v = new float[(8 + 1) * (2 + 1) * 2];
+        int n = GenieMesh.verts(v, 100f, 200f, 400f, 300f, 1.0, 1.0, 0.0, 0.0, 1, 2, 8);
+        check("顶点数 =（行+1）×（列+1）×2", n == v.length, n + " / " + v.length);
+        near("不形变：左上角 x", v[0], 100.0, 1e-4);
+        near("不形变：左上角 y", v[1], 200.0, 1e-4);
+        near("不形变：右上角 x", v[4], 500.0, 1e-4);
+        near("不形变：底行 y", v[v.length - 1], 500.0, 1e-4);
+        // 顶点必须单调向下、且在矩形内：越界会让 drawBitmapMesh 画到形状外面。
+        boolean inside = true;
+        boolean down = true;
+        for (int j = 0; j <= 8; j++) {
+            for (int i = 0; i <= 2; i++) {
+                float x = v[(j * 3 + i) * 2];
+                float y = v[(j * 3 + i) * 2 + 1];
+                if (x < 100f - 1e-3 || x > 500f + 1e-3 || y < 200f - 1e-3 || y > 500f + 1e-3) {
+                    inside = false;
+                }
+                if (j > 0 && y < v[((j - 1) * 3 + i) * 2 + 1] - 1e-3) {
+                    down = false;
+                }
+            }
+        }
+        check("不形变：顶点都在矩形内", inside);
+        check("顶点逐行向下（行序不颠倒）", down);
+
+        // 端行：宽度因子只有两行，u=0 与 u=1 必须精确命中端点值。
+        near("u=0 用顶行宽度", GenieMesh.width(0.8, 1.0, 1, 0.0), 0.8, 1e-9);
+        near("u=1 用底行宽度", GenieMesh.width(0.8, 1.0, 1, 1.0), 1.0, 1e-9);
+        near("u=0 用顶行中心", GenieMesh.center(-0.1, 0.05, 1, 0.0), -0.1, 1e-9);
+        near("u=1 用底行中心", GenieMesh.center(-0.1, 0.05, 1, 1.0), 0.05, 1e-9);
+        // √u 与 1−√(1−u) 是两条互补曲线：u=0.25 时分别是 0.5 与 0.134。
+        near("√u 在 u=0.25", Genie.blendAt(1, 0.25), 0.5, 1e-9);
+        near("1−√(1−u) 在 u=0.25", Genie.blendAt(-1, 0.25), 1 - Math.sqrt(0.75), 1e-9);
+
+        // 行内映射与逆映射必须互逆：这是「内容取色位置」与「形状边缘」两套坐标之间唯一的桥。
+        double mw = GenieMesh.width(0.7, 1.0, -1, 0.3);
+        double mc = GenieMesh.center(0.1, -0.05, -1, 0.3);
+        float mx = GenieMesh.mapX(100f, 400f, mw, mc, 0.25);
+        near("mapX/unmapX 互逆", GenieMesh.unmapX(100f, 400f, mw, mc, mx), 0.25, 1e-5);
+        near("形状外的点夹到边界", GenieMesh.unmapX(100f, 400f, mw, mc, -50f), 0.0, 1e-9);
+
+        // 关闭到下方的图标：g>0，底行更快（宽度更小）——「先收窄的那一侧」是图标那一侧。
+        double top = Genie.factor(0.9, 0.0, false);
+        double bottom = Genie.factor(0.9, 1.0, false);
+        check("关闭：靠近图标的行因子更小（先到）", bottom < top,
+                String.format("top=%.3f bottom=%.3f", top, bottom));
+        check("关闭：远端行不超过 1（不拖尾）", Genie.factor(0.9, 1.0, false) <= 1.0 + 1e-9);
+        // 打开时调用方把 g 取反（见 Module 之外的 DemoView.tap）：靠近图标的一行整体滞后。
+        // 图标在底部 → 底行（ν=1）因子更大 → 更慢。
+        check("打开：靠近图标的行因子更大（滞后）",
+                Genie.factor(-0.9, 1.0, true) > Genie.factor(-0.9, 0.0, true),
+                String.format("top=%.3f bottom=%.3f", Genie.factor(-0.9, 0.0, true),
+                        Genie.factor(-0.9, 1.0, true)));
+        // 图标在窗口正中间：g=0，不形变。
+        near("g=0 时不形变", Genie.factor(0.0, 0.37, true), 1.0, 1e-12);
+        check("g 取负后乘 0.75",
+                Math.abs(Genie.g(0f, new Rect(0f, 1000f, 1000f, 2000f)) + 0.75) < 1e-6,
+                String.valueOf(Genie.g(0f, new Rect(0f, 1000f, 1000f, 2000f))));
+
+        // 退化帧（刚起步 / 刚落地）：不能给出 NaN 顶点，也不能除零。
+        float[] deg = new float[3 * 3 * 2];
+        check("零宽矩形不出顶点", GenieMesh.verts(deg, 10f, 10f, 0f, 100f, 1, 1, 0, 0, 1, 2, 2) == 0);
+        check("短缓冲不出顶点", GenieMesh.verts(new float[4], 10f, 10f, 100f, 100f,
+                1, 1, 0, 0, 1, 2, 2) == 0);
+        near("宽度下限防空除", GenieMesh.width(0.0, 0.0, 1, 0.5), GenieMesh.MIN_WIDTH, 1e-12);
+
+        // 两行拟合：把 9 行拟合回两行，残差应当远小于行宽（文章说与录屏比较无可见损失）。
+        double[] rowsW = new double[9];
+        double[] rowsC = new double[9];
+        for (int i = 0; i < 9; i++) {
+            double nu = i / 8.0;
+            double f = Genie.factor(0.8, nu, false);
+            // 一行是一个完整窗口：同一时刻的宽度 = 端点之间的弹簧进度，用因子近似。
+            rowsW[i] = 60 + 340 * Math.exp(-3.0 * f);
+            rowsC[i] = 200 + 40 * Math.exp(-3.0 * f);
+        }
+        Genie.Fit gfit = Genie.fit(rowsW, rowsC, new Genie.Fit());
+        check("拟合给出了混合函数符号", gfit.blend != 0, "blend=" + gfit.blend);
+        double maxErr = 0;
+        for (int i = 0; i < 9; i++) {
+            double f = Genie.blendAt(gfit.blend, i / 8.0);
+            double dw = Math.abs(gfit.topWidth + (gfit.bottomWidth - gfit.topWidth) * f - rowsW[i]);
+            double dc = Math.abs(gfit.topCenter + (gfit.bottomCenter - gfit.topCenter) * f - rowsC[i]);
+            maxErr = Math.max(maxErr, Math.max(dw, dc));
+        }
+        check("两行拟合的单行残差 < 行宽的 3%", maxErr < 0.03 * 400,
+                String.format("max=%.2f px", maxErr));
+
         System.out.println();
         if (fail == 0) {
             System.out.println("全部 " + pass + " 项通过");

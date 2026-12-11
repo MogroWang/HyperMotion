@@ -1,9 +1,14 @@
 package io.github.mogrowang.hypermotion.ui;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.view.Choreographer;
@@ -16,6 +21,7 @@ import io.github.mogrowang.hypermotion.core.Arbiter;
 import io.github.mogrowang.hypermotion.core.Channel;
 import io.github.mogrowang.hypermotion.core.Facts;
 import io.github.mogrowang.hypermotion.core.Genie;
+import io.github.mogrowang.hypermotion.core.GenieMesh;
 import io.github.mogrowang.hypermotion.core.GestureProgress;
 import io.github.mogrowang.hypermotion.core.Hysteresis;
 import io.github.mogrowang.hypermotion.core.MotionSpec;
@@ -33,6 +39,13 @@ import io.github.mogrowang.hypermotion.rt.HLog;
  *
  * <p>桌面的缩放、背景的模糊、图标的不透明度各是一个 {@link Channel}，目标由一张
  * {@link Arbiter} 规则表给出 —— 和注入到桌面进程里的那份是同一套结构。
+ *
+ * <h3>变形怎么画</h3>
+ * 合成器里是逐像素的着色器（见 {@link Genie} 的注释），桌面应用没有这个能力。这里把同一套
+ * 映射换个写法：窗口内容只画一次成位图，之后每帧只算一块 {@code drawBitmapMesh} 的顶点
+ * （{@link GenieMesh}）。行宽与行中心在行内是线性的，所以加密顶点就够了，物理模型仍然是
+ * 每行一根弹簧。1.5.0 之前是「每行画一个自己的矩形 + 每行一条独立渐变」，行与行之间台阶外露、
+ * 内容也被切成 24 条 —— 那就是「画面错位」的来源。
  */
 public final class DemoView extends View implements Choreographer.FrameCallback {
 
@@ -60,6 +73,13 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
 
     /** 网格行数。文章图 1 的复刻用 24 行。 */
     private static final int ROWS = 24;
+
+    /**
+     * 绘制用的顶点密度。物理模型 24 行、着色器只吃两行，画的时候按 48 行加密 ——
+     * 行与行之间不再有台阶，而参数仍然只有四个。
+     */
+    private static final int MESH_ROWS = 48;
+    private static final int MESH_COLS = 6;
 
     private static final int TAP = 0;
     private static final int DOWN = 1;
@@ -112,10 +132,31 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
     // ---- 场景
     private final Rect full = new Rect();
     private final RectF tmp = new RectF();
+    private final RectF tmp2 = new RectF();
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint txt = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final float[] geo = new float[ROWS * 3];
+
+    // ---- 变形绘制：内容位图 + 每帧重算的顶点
+    private Bitmap content;
+    private Bitmap blurBuf;
+    private final android.graphics.Rect srcI = new android.graphics.Rect();
+    private final android.graphics.Rect dstI = new android.graphics.Rect();
+    private Canvas blurCanvas;
+    private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final float[] mesh = new float[(MESH_ROWS + 1) * (MESH_COLS + 1) * 2];
+    private final float[] outline = new float[(MESH_ROWS + 1) * 4];
+    private final Path path = new Path();
+
+    /** 图标的配色：每个图标一个色相，变形时靠它看出「哪一块在动」。 */
+    private static final int[] ICON_COLORS = {
+            0xFF5B8DEF, 0xFF3FBFA0, 0xFFE8A33D, 0xFFD96E7E,
+            0xFF8C7BE0, 0xFF4FA8C7, 0xFFE0745F, 0xFF6FBF73,
+            0xFFB07BD6, 0xFF4C74C9, 0xFFD9A03C, 0xFF58A88F,
+            0xFFC96B8E, 0xFF7C8CD9, 0xFF62A85C, 0xFFD18A4E,
+            0xFF8E9BB3, 0xFF5F87B8, 0xFFB9756B, 0xFF6C9E8A,
+    };
 
     private final int cols = 4;
     private final int iconRows = 5;
@@ -229,7 +270,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         manual = true;
         sceneIndex = -1;
         scene = new Scene();
-        scene.icon = 6;
+        scene.icon = 2;
         reset();
         if (!was && onManual != null) {
             onManual.run();
@@ -850,7 +891,11 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         gap = w * 0.05f;
         iconSize = (w - margin * 2 - gap * (cols - 1)) / cols;
         gridLeft = margin;
-        gridTop = h * 0.30f;
+        // 图标网格从屏幕上部开始（iOS 的桌面就是这样排的）。这不只是好看：g 由图标在窗口中的
+        // 纵向位置决定，网格越靠上 |g| 越大，关闭时那一侧的行才真的「先收窄」，变形才看得出来。
+        // 1.4.0 把它放在 0.30h，g 只有 −0.1 左右，画面上几乎是均匀缩小 —— 这正是「看不出变形」
+        // 的一半原因（另一半是逐行各画一个矩形，见 drawWindow 的注释）。
+        gridTop = h * 0.15f;
     }
 
     private float fy(float frac) {
@@ -898,6 +943,11 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
     protected void onSizeChanged(int w, int h, int ow, int oh) {
         super.onSizeChanged(w, h, ow, oh);
         layoutScene();
+        // 内容位图是按全屏尺寸烘焙的：尺寸一变就得重建，否则那一帧会按旧尺寸拉伸。
+        if (content != null) {
+            content.recycle();
+            content = null;
+        }
     }
 
     @Override
@@ -926,142 +976,499 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         float scale = (float) displayScale;
         float blur = (float) blurCh.value();
 
+        // 桌面整体按缩放走形变（回到桌面时它跟着窗口一起缩），模糊作用在这个图层上 ——
+        // 文章里「背景的模糊半径」是一个可见属性，不是一层灰色遮罩。
         c.save();
         c.translate(w / 2f, h * 0.5f);
         c.scale(scale, scale);
         c.translate(-w / 2f, -h * 0.5f);
-        fill.setShader(new LinearGradient(0, 0, w, h, 0xFF2C3346, 0xFF141821,
-                Shader.TileMode.CLAMP));
-        fill.setAlpha(255);
-        c.drawRect(-w, -h, w * 2f, h * 2f, fill);
-        fill.setShader(null);
-        fill.setColor(0xFF3A4359);
-        for (int i = 0; i < 7; i++) {
-            float x = w * (0.05f + i * 0.13f);
-            tmp.set(x, h * 0.1f, x + w * 0.08f, h * 0.9f);
-            c.drawRoundRect(tmp, w * 0.04f, w * 0.04f, fill);
-        }
+        drawLauncher(c, w, h, blur);
         c.restore();
 
-        if (blur > 0.2f) {
-            fill.setColor(0xFF101319);
-            fill.setAlpha((int) Math.min(140, blur * 3.2f));
-            c.drawRect(0, 0, w, h, fill);
-        }
-
-        drawIcons(c);
         for (Win win : wins) {
             if (win.active) {
                 drawWindow(c, win);
             }
         }
         if (fingerDown) {
-            fill.setColor(0x33FFFFFF);
-            c.drawCircle(fingerX, fingerY, m.dpf(16), fill);
+            fill.setShader(null);
+            fill.setColor(0x28FFFFFF);
+            c.drawCircle(fingerX, fingerY, m.dpf(19), fill);
             fill.setColor(0xFFFFFFFF);
             fill.setAlpha(235);
-            c.drawCircle(fingerX, fingerY, m.dpf(9), fill);
+            c.drawCircle(fingerX, fingerY, m.dpf(9.5f), fill);
+            fill.setAlpha(255);
         }
         drawHud(c);
     }
 
-    private void drawIcons(Canvas c) {
+    /**
+     * 桌面图层开模糊。
+     *
+     * <p>没有用 {@code RenderEffect}：它在桌面应用侧要走图层与 {@code RenderNode} 那套，
+     * 而这个演示只需要「背景确实糊了」这一个视觉事实。做法是降到 1/k 分辨率再放大回来 ——
+     * 双线性放大本身就是一次盒式模糊，半径由 k 控制，任何 API 与画布都能用，代价是一个
+     * 几百像素见方的位图。
+     */
+    private void drawLauncher(Canvas c, int w, int h, float blur) {
+        if (blur < 0.6f) {
+            drawWallpaper(c, w, h);
+            drawIcons(c, w, h);
+            return;
+        }
+        float k = Math.max(2f, blur * 0.55f);
+        int bw = Math.max(4, (int) (w / k));
+        int bh = Math.max(4, (int) (h / k));
+        if (blurBuf == null || blurBuf.getWidth() != bw || blurBuf.getHeight() != bh) {
+            if (blurBuf != null) {
+                blurBuf.recycle();
+            }
+            try {
+                blurBuf = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                blurCanvas = new Canvas(blurBuf);
+            } catch (Throwable t) {
+                blurBuf = null;
+                blurCanvas = null;
+                HLog.w("模糊缓冲建不起来，直出：" + t);
+                drawWallpaper(c, w, h);
+                drawIcons(c, w, h);
+                return;
+            }
+        }
+        blurCanvas.save();
+        blurCanvas.scale(bw / (float) w, bh / (float) h);
+        blurCanvas.drawColor(0, PorterDuff.Mode.CLEAR);
+        drawWallpaper(blurCanvas, w, h);
+        drawIcons(blurCanvas, w, h);
+        blurCanvas.restore();
+        // 放大回来：FILTER_BITMAP 给出平滑的过渡，比一层灰遮罩接近真模糊得多。
+        bmpPaint.setAlpha((int) Math.min(255, 255 - blur * 2.2f));
+        srcI.set(0, 0, bw, bh);
+        dstI.set(0, 0, w, h);
+        c.drawBitmap(blurBuf, srcI, dstI, bmpPaint);
+        bmpPaint.setAlpha(255);
+    }
+
+    /**
+     * 壁纸：黄昏的山与湖（文章用的是 CC0 的《Mountain Lake Dusk》，这里按同样的明暗关系画一张）。
+     * 先上后下压暗，右下角留一条暖光，山脊在下三分之一处交叉。
+     */
+    private void drawWallpaper(Canvas c, int w, int h) {
+        fill.setShader(new LinearGradient(0, 0, 0, h,
+                new int[]{0xFF1A2336, 0xFF2F3550, 0xFF5D5266, 0xFF3A2C38, 0xFF191A22},
+                new float[]{0f, 0.34f, 0.62f, 0.82f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRect(-w, -h, w * 2f, h * 2f, fill);
+        fill.setShader(null);
+
+        // 低悬的太阳与一圈暖光
+        float sunX = w * 0.68f;
+        float sunY = h * 0.60f;
+        fill.setShader(new RadialGradient(sunX, sunY, w * 0.42f,
+                new int[]{0x66FFC98A, 0x22FFB273, 0x00000000},
+                new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP));
+        c.drawCircle(sunX, sunY, w * 0.42f, fill);
+        fill.setShader(null);
+        fill.setColor(0xFFFFD3A0);
+        fill.setAlpha(210);
+        c.drawCircle(sunX, sunY, w * 0.052f, fill);
+        fill.setAlpha(255);
+
+        // 三层山脊：越远越亮（大气透视）
+        ridge(c, w, h, 0.70f, 0.055f, 0xFF2E3448);
+        ridge(c, w, h, 0.755f, 0.075f, 0xFF242A3C);
+        ridge(c, w, h, 0.80f, 0.045f, 0xFF1B2030);
+
+        // 湖面：反射带 + 几道横向高光
+        fill.setShader(new LinearGradient(0, h * 0.80f, 0, h,
+                new int[]{0xFF232838, 0xFF171A25}, null, Shader.TileMode.CLAMP));
+        c.drawRect(0, h * 0.80f, w, h, fill);
+        fill.setShader(null);
+        fill.setColor(0x33FFCB96);
+        for (int i = 0; i < 5; i++) {
+            float y = h * (0.83f + i * 0.033f);
+            float half = w * (0.16f - i * 0.021f);
+            c.drawRect(sunX - half, y, sunX + half, y + h * 0.004f, fill);
+        }
+    }
+
+    private void ridge(Canvas c, int w, int h, float base, float amp, int color) {
+        path.reset();
+        path.moveTo(-w * 0.1f, base * h);
+        path.lineTo(-w * 0.1f, base * h - amp * h * 0.7f);
+        path.lineTo(w * 0.10f, base * h - amp * h * 0.2f);
+        path.lineTo(w * 0.28f, base * h - amp * h * 1.35f);
+        path.lineTo(w * 0.42f, base * h - amp * h * 0.55f);
+        path.lineTo(w * 0.58f, base * h - amp * h * 1.0f);
+        path.lineTo(w * 0.76f, base * h - amp * h * 0.35f);
+        path.lineTo(w * 0.92f, base * h - amp * h * 0.85f);
+        path.lineTo(w * 1.1f, base * h - amp * h * 0.25f);
+        path.lineTo(w * 1.1f, h);
+        path.lineTo(-w * 0.1f, h);
+        path.close();
+        fill.setShader(null);
+        fill.setColor(color);
+        c.drawPath(path, fill);
+    }
+
+    /** 桌面上方的状态栏（时间与右侧指示）。放在网格之上，网格因此从 0.15h 起才自然。 */
+    private void drawLauncherChrome(Canvas c, int w, int h, float alpha) {
+        if (alpha <= 0.02f) {
+            return;
+        }
+        txt.setShader(null);
+        txt.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        txt.setTextSize(h * 0.023f);
+        txt.setColor(0xFFFFFFFF);
+        txt.setAlpha((int) (235 * alpha));
+        c.drawText("9:41", w * 0.072f, h * 0.052f, txt);
+        txt.setTypeface(android.graphics.Typeface.DEFAULT);
+        fill.setShader(null);
+        fill.setColor(0xFFFFFFFF);
+        fill.setAlpha((int) (225 * alpha));
+        float sx = w * 0.845f;
+        for (int i = 0; i < 4; i++) {
+            float bh = h * (0.008f + i * 0.0022f);
+            tmp.set(sx + i * w * 0.022f, h * 0.048f - bh, sx + i * w * 0.022f + w * 0.012f,
+                    h * 0.048f);
+            c.drawRoundRect(tmp, w * 0.004f, w * 0.004f, fill);
+        }
+        tmp.set(w * 0.928f, h * 0.040f, w * 0.960f, h * 0.052f);
+        c.drawRoundRect(tmp, w * 0.004f, w * 0.004f, fill);
+        fill.setAlpha(255);
+    }
+
+    /** 桌面：4×5 图标、标签与底部一组常驻图标（dock）。 */
+    private void drawIcons(Canvas c, int w, int h) {
         long tau = (long) (tSim * 1e9);
         int total = cols * iconRows;
         // 图 3：手指停住 → 终点变成最近任务，桌面图标整体淡出，为任务卡片让位。
         // 这是一次通道写入（iconCh），不是每帧各自算的。
         float base = (float) iconCh.value();
+        drawLauncherChrome(c, w, h, base);
         for (int i = 0; i < total; i++) {
             float alpha = base;
+            float ax = iconCx(i);
+            float ay = iconCy(i);
             for (Win win : wins) {
-                if (win.active && win.icon == i) {
-                    if (win.closed) {
-                        // 交接：起飞行的图标藏起来，真实图标按模式出现
-                        alpha = tau >= win.iconFrom ? base : 0f;
-                    } else {
-                        // 还在窗口里飞，桌面上不该有它
-                        alpha = 0f;
-                    }
+                if (!win.active || win.icon != i) {
+                    continue;
+                }
+                if (win.closed) {
+                    // 交接：飞行中的图标还在（窗口自己画），真实图标按模式出现
+                    alpha = tau >= win.iconFrom ? base : 0f;
+                    float[] d = landingDelta(ax, ay);
+                    ax += d[0];
+                    ay += d[1];
+                } else {
+                    // 还在窗口里飞，桌面上不该有它
+                    alpha = 0f;
                 }
             }
             if (alpha <= 0.01f) {
                 continue;
             }
-            float ax = iconCx(i);
-            float ay = iconCy(i);
-            for (Win win : wins) {
-                if (win.closed && win.icon == i) {
-                    float[] d = landingDelta(ax, ay);
-                    ax += d[0];
-                    ay += d[1];
-                }
-            }
-            float r = iconSize * 0.40f;
-            fill.setColor(0xFF3B4763);
-            fill.setAlpha((int) (255 * alpha));
-            tmp.set(ax - r, ay - r, ax + r, ay + r);
-            c.drawRoundRect(tmp, r * 0.34f, r * 0.34f, fill);
-            fill.setColor(0xFF8FA3C9);
-            fill.setAlpha((int) (200 * alpha));
-            c.drawCircle(ax, ay, r * 0.42f, fill);
+            drawIcon(c, i, ax, ay, iconSize * 0.40f, alpha, true);
+        }
+        drawDock(c, w, h, base);
+    }
+
+    private void drawDock(Canvas c, int w, int h, float alpha) {
+        if (alpha <= 0.01f) {
+            return;
+        }
+        float dockH = iconSize * 0.92f;
+        float left = w * 0.06f;
+        float right = w * 0.94f;
+        float top = h - dockH - h * 0.035f;
+        fill.setShader(null);
+        fill.setColor(0x33FFFFFF);
+        fill.setAlpha((int) (alpha * 255));
+        tmp.set(left, top, right, top + dockH);
+        c.drawRoundRect(tmp, dockH * 0.42f, dockH * 0.42f, fill);
+        fill.setAlpha(255);
+        for (int i = 0; i < 4; i++) {
+            float cx = left + (right - left) * (0.16f + 0.226f * i);
+            drawIcon(c, 16 + i, cx, top + dockH * 0.5f, iconSize * 0.34f, alpha, false);
         }
     }
 
+    /** 一个图标：圆角方块 + 一个几何字形 +（桌面上）下面一条标签。 */
+    private void drawIcon(Canvas c, int index, float cx, float cy, float r, float alpha,
+                          boolean withLabel) {
+        fill.setShader(null);
+        fill.setColor(ICON_COLORS[index % ICON_COLORS.length]);
+        fill.setAlpha((int) (255 * alpha));
+        tmp.set(cx - r, cy - r, cx + r, cy + r);
+        c.drawRoundRect(tmp, r * 0.30f, r * 0.30f, fill);
+
+        fill.setColor(0xE6FFFFFF);
+        fill.setAlpha((int) (225 * alpha));
+        switch (index % 4) {
+            case 0:
+                c.drawCircle(cx, cy, r * 0.40f, fill);
+                break;
+            case 1:
+                tmp.set(cx - r * 0.42f, cy - r * 0.36f, cx + r * 0.42f, cy + r * 0.08f);
+                c.drawRoundRect(tmp, r * 0.10f, r * 0.10f, fill);
+                c.drawCircle(cx + r * 0.1f, cy + r * 0.34f, r * 0.16f, fill);
+                break;
+            case 2:
+                path.reset();
+                path.moveTo(cx, cy - r * 0.42f);
+                path.lineTo(cx + r * 0.44f, cy + r * 0.34f);
+                path.lineTo(cx - r * 0.44f, cy + r * 0.34f);
+                path.close();
+                c.drawPath(path, fill);
+                break;
+            default:
+                tmp.set(cx - r * 0.42f, cy - r * 0.30f, cx + r * 0.42f, cy + r * 0.30f);
+                stroke.setColor(0xE6FFFFFF);
+                stroke.setAlpha((int) (225 * alpha));
+                stroke.setStrokeWidth(Math.max(1.5f, r * 0.16f));
+                c.drawRoundRect(tmp, r * 0.30f, r * 0.30f, stroke);
+                break;
+        }
+
+        fill.setColor(0x59FFFFFF);
+        fill.setAlpha((int) (95 * alpha));
+        if (withLabel) {
+            tmp.set(cx - r * 0.62f, cy + r * 1.16f, cx + r * 0.62f, cy + r * 1.16f + r * 0.20f);
+            c.drawRoundRect(tmp, r * 0.1f, r * 0.1f, fill);
+        }
+        fill.setAlpha(255);
+    }
+
+    /**
+     * 画一个窗口。变形不是「每行一个矩形」，而是把<b>整块内容</b>按两行模型的映射掰弯：
+     * 顶点来自 {@link GenieMesh}，内容是 {@link #ensureContent()} 里烘焙好的位图。
+     *
+     * <p>这样行与行之间没有接缝，内容（标题、图片、列表）也跟着一起弯 —— 和合成器里那段
+     * 逐像素着色器画出来的是同一个形状。
+     */
     private void drawWindow(Canvas c, Win win) {
         WindowMotion motion = win.motion;
         Rect r = motion.rect;
-        if (r.isEmpty() || r.width() < 1f) {
+        if (r.isEmpty() || r.width() < 1.5f || r.height() < 1.5f) {
             return;
         }
         long tau = (long) (tSim * 1e9);
         if (win.closed && tau >= win.flyingUntil) {
             return;
         }
+
+        float[] shape = motion.genieShape();
+        int n = GenieMesh.verts(mesh, r.left, r.top, r.width(), r.height(),
+                shape[0], shape[2], shape[1], shape[3], motion.genieSign, MESH_COLS, MESH_ROWS);
+
+        ensureContent();
+        boolean warped = false;
+        if (n > 0 && content != null && !content.isRecycled()) {
+            try {
+                c.drawBitmapMesh(content, MESH_COLS, MESH_ROWS, mesh, 0, null, 0, bmpPaint);
+                warped = true;
+            } catch (Throwable t) {
+                // 个别 GPU / 软件画布上 drawBitmapMesh 会抛：退回矩形窗口，不闪退。
+                HLog.v("drawBitmapMesh 不可用，退回矩形：" + t);
+            }
+        }
+        if (!warped) {
+            fill.setShader(null);
+            fill.setColor(0xFFF3F6FC);
+            tmp.set(r.left, r.top, r.right, r.bottom);
+            c.drawRoundRect(tmp, m.dpf(18), m.dpf(18), fill);
+        }
+
+        // 飞行中的图标：窗口收得比图标大不了多少时，内容已经缩成一团，这时由图标接管外观。
+        // 文章里它是独立图层，并把最后一行向下延伸；这里画在同一个位置并按大小淡入。
+        if (!win.opening) {
+            float k = (iconSize * 1.8f - r.width()) / Math.max(1f, iconSize * 0.8f);
+            if (k > 0.01f) {
+                drawIcon(c, win.icon, r.centerX(), r.centerY(),
+                        Math.min(r.width(), r.height()) * 0.33f, clamp01(k), false);
+            }
+        }
+
+        if (showRows) {
+            drawRows(c, motion, r);
+        }
+    }
+
+    /** 「显示每一条」：拟合后的形状边界（红）与 24 行物理网格的分界（黄，仅诊断显示）。 */
+    private void drawRows(Canvas c, WindowMotion motion, Rect r) {
+        float[] shape = motion.genieShape();
+        int n = GenieMesh.outline(outline, r.left, r.top, r.width(), r.height(),
+                shape[0], shape[2], shape[1], shape[3], motion.genieSign, MESH_ROWS);
+        stroke.setShader(null);
+        if (n > 0) {
+            path.reset();
+            for (int j = 0; j <= MESH_ROWS; j++) {
+                float x = outline[j * 4];
+                float y = outline[j * 4 + 1];
+                if (j == 0) {
+                    path.moveTo(x, y);
+                } else {
+                    path.lineTo(x, y);
+                }
+            }
+            for (int j = MESH_ROWS; j >= 0; j--) {
+                path.lineTo(outline[j * 4 + 2], outline[j * 4 + 3]);
+            }
+            path.close();
+            stroke.setColor(0x99FF6B6B);
+            stroke.setStrokeWidth(Math.max(1f, m.dpf(0.9f)));
+            c.drawPath(path, stroke);
+        }
+
+        // 物理行（24 行）的分界与宽度：这一层的台阶只作为诊断显示，不再参与绘制。
         motion.rowGeometry(geo);
+        stroke.setColor(0x55FFD166);
+        stroke.setStrokeWidth(Math.max(0.8f, m.dpf(0.7f)));
         for (int i = 0; i < ROWS; i++) {
             float cx = geo[i * 3];
             float halfW = geo[i * 3 + 1] / 2f;
-            float y0 = i == 0 ? r.top : geo[i * 3 + 2];
-            float y1 = i == ROWS - 1 ? r.bottom : geo[(i + 1) * 3 + 2];
-            if (y1 <= y0) {
-                y1 = y0 + 1f;
-            }
-            if (showRows) {
-                y1 -= Math.max(1f, m.dpf(1.1f));
-            }
-            if (halfW < 0.5f || y1 - y0 < 0.5f) {
+            float y = i == 0 ? r.top : geo[i * 3 + 2];
+            if (!finite(cx - halfW, y, cx + halfW, y)) {
                 continue;
             }
-            // 退化几何（NaN / 无穷）不能交给 LinearGradient：它要么抛，要么画出一帧垃圾。
-            if (!finite(cx - halfW, y0, cx + halfW, y1)) {
-                continue;
-            }
-            fill.setShader(new LinearGradient(cx - halfW, y0, cx + halfW, y1,
-                    0xFFF4F7FF, 0xFFDDE4F3, Shader.TileMode.CLAMP));
-            fill.setAlpha(250);
-            tmp.set(cx - halfW, y0, cx + halfW, y1);
-            c.drawRect(tmp, fill);
-            fill.setShader(null);
-            fill.setColor(0xFFAFC0DA);
-            fill.setAlpha(205);
-            tmp.set(cx - halfW * 0.72f, y0 + (y1 - y0) * 0.34f,
-                    cx + halfW * 0.72f, y0 + (y1 - y0) * 0.56f);
-            c.drawRect(tmp, fill);
-            if (showRows) {
-                stroke.setColor(0x66FF5A5A);
-                c.drawRect(cx - halfW, y0, cx + halfW, y1, stroke);
-            }
+            c.drawLine(cx - halfW, y, cx + halfW, y, stroke);
         }
-        stroke.setColor(0x88FF5A5A);
-        stroke.setStrokeWidth(m.dpf(1.2f));
-        tmp.set(r.left, r.top, r.right, r.bottom);
-        c.drawRoundRect(tmp, m.dpf(2), m.dpf(2), stroke);
+    }
 
-        stroke.setColor(0x44FFFFFF);
-        stroke.setStrokeWidth(m.dpf(1f));
-        tmp.set(motion.window.left, motion.window.top, motion.window.right,
-                motion.window.bottom);
-        c.drawRoundRect(tmp, m.dpf(6), m.dpf(6), stroke);
+    /**
+     * 窗口内容：只画一次，之后每帧只做变形。分辨率按 760 px 宽封顶（再高也看不出来，
+     * 位图内存却按平方涨）。
+     */
+    private void ensureContent() {
+        int w = (int) full.width();
+        int h = (int) full.height();
+        if (w <= 1 || h <= 1) {
+            return;
+        }
+        float k = Math.min(1f, 760f / w);
+        int cw = Math.max(2, Math.round(w * k));
+        int ch = Math.max(2, Math.round(h * k));
+        if (content != null && content.getWidth() == cw && content.getHeight() == ch) {
+            return;
+        }
+        Bitmap b = null;
+        try {
+            b = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
+            drawContent(new Canvas(b), cw, ch);
+        } catch (Throwable t) {
+            HLog.w("内容位图建不起来（窗口退化为纯色）：" + t);
+            if (b != null) {
+                b.recycle();
+            }
+            b = null;
+        }
+        if (content != null && content != b) {
+            content.recycle();
+        }
+        content = b;
+    }
+
+    /** 一个像样的应用窗口：状态栏、标题、一张大图、两张卡片、三条列表、底部按钮。 */
+    private void drawContent(Canvas c, float w, float h) {
+        fill.setShader(new LinearGradient(0, 0, 0, h, 0xFFFCFDFF, 0xFFEDF1F8,
+                Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, fill);
+        fill.setShader(null);
+
+        // 状态栏
+        txt.setShader(null);
+        txt.setColor(0xFF1A1C22);
+        txt.setTextSize(h * 0.024f);
+        txt.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        c.drawText("9:41", w * 0.070f, h * 0.043f, txt);
+        txt.setTypeface(android.graphics.Typeface.DEFAULT);
+        fill.setColor(0xFF1A1C22);
+        float sx = w * 0.86f;
+        for (int i = 0; i < 3; i++) {
+            tmp.set(sx + i * w * 0.030f, h * 0.030f, sx + i * w * 0.030f + w * 0.020f,
+                    h * 0.043f);
+            c.drawRoundRect(tmp, w * 0.006f, w * 0.006f, fill);
+        }
+
+        // 标题
+        txt.setColor(0xFF12151B);
+        txt.setTextSize(h * 0.050f);
+        txt.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        c.drawText("今天", w * 0.070f, h * 0.125f, txt);
+        txt.setTypeface(android.graphics.Typeface.DEFAULT);
+        fill.setColor(0xFFCBD3E1);
+        tmp.set(w * 0.070f, h * 0.142f, w * 0.400f, h * 0.142f + h * 0.012f);
+        c.drawRoundRect(tmp, h * 0.006f, h * 0.006f, fill);
+
+        // 大图：黄昏、山、湖（和壁纸同一套明暗，一眼能看出「这是窗口里的内容在弯」）
+        tmp.set(w * 0.055f, h * 0.170f, w * 0.945f, h * 0.470f);
+        fill.setShader(new LinearGradient(0, h * 0.170f, 0, h * 0.470f,
+                new int[]{0xFF2B3550, 0xFF6A5A6E, 0xFFE0A578, 0xFF3A2E3A},
+                new float[]{0f, 0.45f, 0.78f, 1f}, Shader.TileMode.CLAMP));
+        c.drawRoundRect(tmp, w * 0.030f, w * 0.030f, fill);
+        fill.setShader(null);
+        fill.setColor(0xFFFFD9AE);
+        c.drawCircle(w * 0.66f, h * 0.395f, w * 0.048f, fill);
+        path.reset();
+        path.moveTo(w * 0.055f, h * 0.470f);
+        path.lineTo(w * 0.055f, h * 0.430f);
+        path.lineTo(w * 0.24f, h * 0.395f);
+        path.lineTo(w * 0.40f, h * 0.440f);
+        path.lineTo(w * 0.58f, h * 0.405f);
+        path.lineTo(w * 0.76f, h * 0.445f);
+        path.lineTo(w * 0.945f, h * 0.415f);
+        path.lineTo(w * 0.945f, h * 0.470f);
+        path.close();
+        fill.setColor(0xFF1F2432);
+        c.drawPath(path, fill);
+
+        // 两张卡片
+        card(c, w * 0.055f, h * 0.495f, w * 0.485f, h * 0.600f, 0xFFE8EEFA);
+        card(c, w * 0.515f, h * 0.495f, w * 0.945f, h * 0.600f, 0xFFE9F4EC);
+        fill.setColor(0xFF4E6FBF);
+        c.drawCircle(w * 0.115f, h * 0.535f, w * 0.024f, fill);
+        fill.setColor(0xFF3E8A63);
+        c.drawCircle(w * 0.575f, h * 0.535f, w * 0.024f, fill);
+        fill.setColor(0xFFB9C4D8);
+        tmp.set(w * 0.155f, h * 0.527f, w * 0.400f, h * 0.535f);
+        c.drawRoundRect(tmp, h * 0.004f, h * 0.004f, fill);
+        tmp.set(w * 0.615f, h * 0.527f, w * 0.860f, h * 0.535f);
+        c.drawRoundRect(tmp, h * 0.004f, h * 0.004f, fill);
+
+        // 列表
+        for (int i = 0; i < 3; i++) {
+            float y = h * (0.645f + i * 0.085f);
+            fill.setColor(0xFFDCE3EF);
+            c.drawCircle(w * 0.095f, y + h * 0.022f, w * 0.028f, fill);
+            fill.setColor(0xFFAEB9CD);
+            tmp.set(w * 0.145f, y + h * 0.008f, w * (0.62f - i * 0.06f), y + h * 0.018f);
+            c.drawRoundRect(tmp, h * 0.005f, h * 0.005f, fill);
+            tmp.set(w * 0.145f, y + h * 0.026f, w * (0.50f + i * 0.05f), y + h * 0.034f);
+            c.drawRoundRect(tmp, h * 0.004f, h * 0.004f, fill);
+        }
+
+        // 底部按钮
+        tmp.set(w * 0.30f, h * 0.885f, w * 0.70f, h * 0.935f);
+        fill.setColor(0xFF2B3550);
+        c.drawRoundRect(tmp, h * 0.025f, h * 0.025f, fill);
+        fill.setColor(0xCCFFFFFF);
+        tmp.set(w * 0.44f, h * 0.906f, w * 0.56f, h * 0.914f);
+        c.drawRoundRect(tmp, h * 0.004f, h * 0.004f, fill);
+
+        // 圆角：最后用 DST_IN 这一步做出带抗锯齿的圆角（直接 clipPath 在软件画布上没有 AA）。
+        fill.setShader(null);
+        fill.setColor(0xFFFFFFFF);
+        fill.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+        tmp.set(1f, 1f, w - 1f, h - 1f);
+        c.drawRoundRect(tmp, w * 0.055f, w * 0.055f, fill);
+        fill.setXfermode(null);
+        txt.setTypeface(android.graphics.Typeface.DEFAULT);
+    }
+
+    private void card(Canvas c, float l, float t, float r, float b, int color) {
+        fill.setShader(null);
+        fill.setColor(color);
+        tmp.set(l, t, r, b);
+        c.drawRoundRect(tmp, (r - l) * 0.10f, (r - l) * 0.10f, fill);
     }
 
     private static boolean finite(float... v) {
@@ -1140,57 +1547,57 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
 
     private Scene build(int index) {
         Scene s = new Scene();
-        s.icon = 6;
+        s.icon = 2;
         switch (index) {
             case 0:
-                s.keys.add(new Key(0.10f, TAP, 6));
+                s.keys.add(new Key(0.10f, TAP, 2));
                 s.keys.add(new Key(0.55f, DOWN, 96));
                 s.keys.add(new Key(0.80f, DRAG, 78));
                 s.keys.add(new Key(1.30f, DRAG, 30));
                 s.keys.add(new Key(1.34f, UP, 0));
                 break;
             case 1:
-                s.keys.add(new Key(0.10f, TAP, 6));
+                s.keys.add(new Key(0.10f, TAP, 2));
                 s.keys.add(new Key(0.50f, DOWN, 96));
                 s.keys.add(new Key(0.62f, DRAG, 38));
                 s.keys.add(new Key(0.63f, UP, 0));
                 break;
             case 2:
-                s.keys.add(new Key(0.10f, TAP, 6));
+                s.keys.add(new Key(0.10f, TAP, 2));
                 s.keys.add(new Key(0.50f, DOWN, 96));
                 s.keys.add(new Key(0.78f, DRAG, 58));
                 s.keys.add(new Key(1.05f, DRAG, 54));
                 s.keys.add(new Key(1.08f, UP, 0));
                 break;
             case 3:
-                s.keys.add(new Key(0.10f, TAP, 6));
+                s.keys.add(new Key(0.10f, TAP, 2));
                 s.keys.add(new Key(0.50f, DOWN, 96));
                 s.keys.add(new Key(0.58f, DRAG, 32));
                 s.keys.add(new Key(0.59f, UP, 0));
-                s.keys.add(new Key(0.78f, TAP, 6));
+                s.keys.add(new Key(0.78f, TAP, 2));
                 break;
             case 4:
-                s.keys.add(new Key(0.10f, TAP, 6));
+                s.keys.add(new Key(0.10f, TAP, 2));
                 s.keys.add(new Key(0.18f, DOWN, 96));
                 s.keys.add(new Key(0.26f, DRAG, 52));
                 s.keys.add(new Key(0.27f, UP, 0));
                 break;
             case 5:
-                s.keys.add(new Key(0.10f, TAP, 6));
+                s.keys.add(new Key(0.10f, TAP, 2));
                 s.keys.add(new Key(0.55f, DOWN, 96));
                 s.keys.add(new Key(0.63f, DRAG, 28));
                 s.keys.add(new Key(0.64f, UP, 0));
                 s.keys.add(new Key(0.72f, TAP, 9));
                 break;
             case 6:
-                s.keys.add(new Key(0.06f, TAP, 6));
+                s.keys.add(new Key(0.06f, TAP, 2));
                 s.keys.add(new Key(0.16f, TAP, 9));
-                s.keys.add(new Key(0.26f, TAP, 6));
+                s.keys.add(new Key(0.26f, TAP, 1));
                 s.keys.add(new Key(0.30f, DOWN, 96));
                 s.keys.add(new Key(0.36f, DRAG, 22));
                 s.keys.add(new Key(0.37f, UP, 0));
                 s.keys.add(new Key(0.44f, TAP, 9));
-                s.keys.add(new Key(0.52f, TAP, 6));
+                s.keys.add(new Key(0.52f, TAP, 2));
                 s.keys.add(new Key(0.56f, DOWN, 96));
                 s.keys.add(new Key(0.66f, DRAG, 62));
                 s.keys.add(new Key(0.70f, DRAG, 68));
@@ -1198,8 +1605,8 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
                 s.keys.add(new Key(0.80f, TAP, 9));
                 break;
             default:
-                s.icon = 7;
-                s.keys.add(new Key(0.10f, TAP, 7));
+                s.icon = 3;
+                s.keys.add(new Key(0.10f, TAP, 3));
                 break;
         }
         return s;

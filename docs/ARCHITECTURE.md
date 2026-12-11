@@ -301,5 +301,20 @@ setMatrix(sc, matrix, float9) {
                  └─────────────────────────────┘
 ```
 
-`core` 一行 Android import 都没有 —— 这是刻意的：它能在主机 JVM 上跑断言，所以那 65 项
+`core` 一行 Android import 都没有 —— 这是刻意的：它能在主机 JVM 上跑断言，所以那 132 项
 不依赖任何设备。
+
+## 变形：同一套映射的两种画法
+
+文章里的变形由合成器的 SkSL 逐像素完成（附录）。桌面应用没有这个能力，只有仿射变换与位图，
+于是演示页用 `core/GenieMesh` 把**同一组公式**换成一块顶点网格：
+
+```
+       9/24 行各一根弹簧          两行（着色器参数）        48 行顶点
+WindowMotion ──rowGeometry──→ Genie.fit ──wT,cT,wB,cB,φ──→ GenieMesh.verts → drawBitmapMesh
+        │                                                          │
+        └── genieShape() ──→ rt/Takeover.setGenie ──→ setStretchEffect（真机上）
+```
+
+两条路共用 `Genie.factor` 与 `φ`，所以演示里看到的形状就是真机上那段着色器会画出的形状；
+主机测试（第 19 组）锁住端行取值、`mapX/unmapX` 互逆、逐行向下与退化帧不出顶点这几件事。

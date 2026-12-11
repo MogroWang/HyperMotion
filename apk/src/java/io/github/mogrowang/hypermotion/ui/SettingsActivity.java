@@ -29,6 +29,7 @@ public final class SettingsActivity extends Activity {
     private M3 m;
     private SharedPreferences sp;
     private TextView diagView;
+    private android.os.Handler poll;
     private M3.Segmented presetView;
 
     @Override
@@ -180,8 +181,12 @@ public final class SettingsActivity extends Activity {
         diag.addView(m.gap(m.dp(8)));
         diagView = m.mono("读取中…");
         diag.addView(diagView);
-        TextView dh = m.text("每秒一次心跳。看不到心跳说明注入没成功；有心跳但「写入 0」说明"
-                + "过渡不在我们能看到的那条路径上；写入很多但「修正 0」说明 Δv 本来就接近 0。",
+        TextView dh = m.text("这里每秒刷新一次，分两件事看：\n"
+                + "「装入」说明框架把模块放进了那个进程，「存活」每 2 秒一次；\n"
+                + "「最后一帧」只在有东西真的在动时才前进 —— 桌面空闲时它本来是停着的，"
+                + "不代表没注入。\n"
+                + "装入过、存活也在，但「写入 0」：过渡不在我们认领的写入点上；"
+                + "写入很多但「修正 0」：系统的曲线本来就带着手指速度，没有可修的东西。",
                 11.5f, m.onSurfaceVariant, 400);
         dh.setPadding(0, m.dp(8), 0, m.dp(12));
         diag.addView(dh);
@@ -319,9 +324,44 @@ public final class SettingsActivity extends Activity {
     protected void onResume() {
         super.onResume();
         refreshDiag();
+        startPolling();
     }
 
-    /** 从远程设置里读注入进程写下的心跳与计数。 */
+    @Override
+    protected void onPause() {
+        super.onPause();
+        stopPolling();
+    }
+
+    /** 每秒刷一次。原来只在 onResume 读一次快照，文案却写「每秒一次心跳」—— 打开页面看到的那一
+     *  瞬间没有帧在跑，就永远显示「未检测到心跳」，连后续动起来也不会变。 */
+    private void startPolling() {
+        stopPolling();
+        if (poll == null) {
+            poll = new android.os.Handler(android.os.Looper.getMainLooper());
+        }
+        poll.post(new Runnable() {
+            public void run() {
+                refreshDiag();
+                if (poll != null) {
+                    poll.postDelayed(this, 1000L);
+                }
+            }
+        });
+    }
+
+    private void stopPolling() {
+        if (poll != null) {
+            poll.removeCallbacksAndMessages(null);
+        }
+    }
+
+    /**
+     * 从远程设置里读注入进程写下的三个时间戳：装入、存活、最后一帧。
+     *
+     * <p>三者的组合才说明问题：「装入 0」是没进去；「装入有、只存活一次」是进程被冻结/结束；
+     * 「装入有、存活在、最后一帧很旧」是注入了但没动过（正常）；「有 err」是已经降级。
+     */
     private void refreshDiag() {
         if (diagView == null) {
             return;
@@ -329,18 +369,44 @@ public final class SettingsActivity extends Activity {
         StringBuilder b = new StringBuilder();
         long now = System.currentTimeMillis();
         for (String pkg : new String[]{"com.miui.home", "com.android.systemui", "system"}) {
+            long boot = sp.getLong("diag." + pkg + ".boot", 0);
+            long alive = sp.getLong("diag." + pkg + ".alive", 0);
             long beat = sp.getLong("diag." + pkg + ".beat", 0);
             String text = sp.getString("diag." + pkg + ".text", null);
+            String err = sp.getString("diag." + pkg + ".err", null);
             b.append(pkg).append('\n');
+            if (boot == 0) {
+                b.append("  未装入 —— 模块没启用、框架不是 API 102，或进程没重启\n");
+                continue;
+            }
+            b.append("  装入 ").append(ago(now, boot))
+                    .append(" · 存活 ").append(alive == 0 ? "未知" : ago(now, alive))
+                    .append('\n');
             if (beat == 0) {
-                b.append("  未检测到心跳 —— 模块没启用、框架不是 API 102，或者进程没重启\n");
+                b.append("  最后一帧：还没跑过（进程刚起来，或触摸事件没挂上）\n");
             } else {
-                long age = (now - beat) / 1000;
-                b.append("  ").append(age).append(" 秒前")
-                        .append(text == null ? "" : "\n  " + text.replace("\n", "\n  ")).append('\n');
+                b.append("  最后一帧 ").append(ago(now, beat)).append('\n');
+            }
+            if (err != null && err.length() > 0) {
+                b.append("  已降级：").append(err).append('\n');
+            }
+            if (text != null) {
+                b.append("  ").append(text.replace("\n", "\n  ")).append('\n');
             }
         }
         diagView.setText(b.toString());
+    }
+
+    /** 「12 秒前」/「3 分钟前」/「2 小时前」。 */
+    private static String ago(long now, long then) {
+        long s = Math.max(0, (now - then) / 1000);
+        if (s < 60) {
+            return s + " 秒前";
+        }
+        if (s < 3600) {
+            return (s / 60) + " 分钟前";
+        }
+        return (s / 3600) + " 小时前";
     }
 
     /**
