@@ -163,6 +163,19 @@ SystemUI 拉回来（被 `am force-stop` 的桌面不会自动重启）；杀不
 输出在独立线程里读，所以超时是真的 —— 旧实现先读输出再 `waitFor`，su 在等用户点「允许」时
 线程永远卡在读上。
 
+1.5.1 又补了三处，因为「报 su 无法运行」的最后一环其实不在命令上：
+
+| 现象 | 真因 |
+|---|---|
+| 提示「没有可用的 su」 | 候选路径被 `File.canExecute()` 预筛掉了。KernelSU / APatch 的 su 常在 `/data/adb/ksu/bin/su`、`/data/adb/ap/bin/su`，或当前域 stat 不到可执行位 —— 一个都没进循环。现在每条都真的 exec 一次 |
+| 报 `error=2` / `error=13` | 子进程拿的是应用自己的 `PATH`。现在显式加上 `/debug_ramdisk`、`/data/adb/ksu/bin` 等（前缀，不覆盖），`pidof` / `kill` / `am` 也跟着能找到 |
+| 只说「失败」，不知道卡在哪 | 现在每次尝试的「路径 + 写法 → errno / 输出」都在 `Result.trail` 里，`classification()` 会翻成「没装 root / 没授权 / 这个域不能执行 su / 管理器没响应」 |
+
+**没有 root 也不至于无解。** 第二条路是让注入进程自己退出：设置页把 `restart_request` 与包名
+写进远程设置，注入进程的存活线程（本来就有，每 2 s 一次）看到比自己 `bootAt` 新的请求就
+`Process.killProcess(myPid())`。系统会把这个进程拉回来，模块跟着重新装入。`system_server`
+不在其中 —— 那个只能重启手机，界面上就是这么说的。
+
 这三条判据取代了 1.0.0 里「看起来什么都没发生」的沉默 —— 那时候有三个 bug
 （`lastWriteNanos` 从未赋值、两套时间基混用、矩阵复合顺序错）让整条链根本跑不到这里，
 细节见 CHANGELOG 的 1.1.0。1.2.x 的「开了没效果」则是三件事叠在一起：作用域缺 `system`、

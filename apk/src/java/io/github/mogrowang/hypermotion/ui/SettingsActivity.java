@@ -30,6 +30,11 @@ public final class SettingsActivity extends Activity {
     private SharedPreferences sp;
     private TextView diagView;
     private android.os.Handler poll;
+    /** 缓存的 root 探测结果：确认框要显示它，别每次开框都再探一遍（一次 4 秒）。 */
+    private RootShell.Result rootProbe;
+    /** 上一次「重启作用域」的完整结果（Toast 装不下，放进诊断卡片）。 */
+    private String lastRestart;
+    /** 缓存的 root 探测结果：确认框要显示它，别每次开框都再探一遍（一次 4 秒）。 */
     private M3.Segmented presetView;
 
     @Override
@@ -125,7 +130,7 @@ public final class SettingsActivity extends Activity {
         basic.addView(m.button("重启作用域（桌面 + 系统界面）", m.primary, m.onPrimary,
                 new View.OnClickListener() {
                     public void onClick(View v) {
-                        restartScope();
+                        confirmRestart();
                     }
                 }));
         // 1.3.0 起窗口过渡写在 system_server 里，那个进程重启不了 —— 得说清楚，别让人以为按钮坏了。
@@ -394,6 +399,9 @@ public final class SettingsActivity extends Activity {
                 b.append("  ").append(text.replace("\n", "\n  ")).append('\n');
             }
         }
+        if (lastRestart != null) {
+            b.append("\n上次重启作用域：\n").append(lastRestart.replace("\n", "\n  "));
+        }
         diagView.setText(b.toString());
     }
 
@@ -420,37 +428,134 @@ public final class SettingsActivity extends Activity {
      *
      * <p>拿不到 root 时退到 {@code killBackgroundProcesses}，并在提示里说清楚它只能结束后台进程。
      */
+    /**
+     * 二次确认。重启作用域是唯一一个会让屏幕当场空一下的操作（桌面被杀之后要几百毫秒才回来），
+     * 一次误触的代价不小，所以先问一句，并说清楚会发生什么、哪部分不会生效。
+     */
+    private void confirmRestart() {
+        String scope = "会依次重启：\n"
+                + "· 系统桌面 com.miui.home\n"
+                + "· 系统界面 com.android.systemui\n\n"
+                + "屏幕会黑一两秒，正在进行的操作会中断；桌面会被系统自己拉回来。\n\n"
+                + "system_server 里的那部分（窗口过渡）重启不了 —— 它要重启手机才生效。";
+        String root = rootLine();
+        android.app.AlertDialog d = new android.app.AlertDialog.Builder(this)
+                .setTitle("重启作用域？")
+                .setMessage(scope + "\n\n" + root)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("重启", new android.content.DialogInterface.OnClickListener() {
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        restartScope();
+                    }
+                })
+                .create();
+        d.setOnShowListener(new android.content.DialogInterface.OnShowListener() {
+            public void onShow(android.content.DialogInterface dialog) {
+                styleDialog((android.app.AlertDialog) dialog);
+            }
+        });
+        d.show();
+    }
+
+    private void styleDialog(android.app.AlertDialog d) {
+        try {
+            d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setTextColor(m.primary);
+            d.getButton(android.content.DialogInterface.BUTTON_NEGATIVE)
+                    .setTextColor(m.onSurfaceVariant);
+        } catch (Throwable ignored) {
+            // 主题不认这些颜色也无所谓，能点就行。
+        }
+    }
+
+    /** 确认框里的那行 root 状态：有就直说，没有就说清楚会走哪条路。 */
+    private String rootLine() {
+        if (rootProbe == null) {
+            rootProbe = RootShell.probe();
+        }
+        if (rootProbe.ok()) {
+            return "root：" + rootProbe.output;
+        }
+        return "root 不可用（" + rootProbe.classification() + "）——\n"
+                + "仍然可以重启：模块会在注入进程里自己退出，让系统把它拉回来。";
+    }
+
+    /**
+     * 重启作用域。两条路，按代价从低到高：
+     *
+     * <ol>
+     *   <li><b>root</b>：{@code pidof} 拿 pid 再 {@code kill -9}，系统立刻把进程拉回来；</li>
+     *   <li><b>不用 root</b>：把「请重启」写进远程设置，注入进程的存活线程 2 秒内读到自己退出。
+     *       这条路是 1.5.1 补的 —— 之前 root 一失败就只剩 {@code killBackgroundProcesses}，
+     *       它对桌面与 SystemUI 基本没用，于是表现为「按钮点了没反应」。</li>
+     * </ol>
+     */
     private void restartScope() {
         toast("正在重启作用域…");
         new Thread(new Runnable() {
             public void run() {
                 StringBuilder msg = new StringBuilder();
                 boolean anyFailed = false;
+                boolean askedSelf = false;
                 for (String pkg : new String[]{"com.miui.home", "com.android.systemui"}) {
                     RootShell.Result r = RootShell.restartProcess(pkg);
-                    msg.append(shortName(pkg)).append('：')
-                            .append(r.ok() ? r.output : r.message()).append('\n');
-                    if (!r.ok()) {
+                    msg.append(shortName(pkg)).append('：');
+                    if (r.ok()) {
+                        msg.append(r.output);
+                    } else {
                         anyFailed = true;
+                        msg.append("root 没跑通");
+                        // 第二条路：让注入进程自己退出。它就在那个进程里，系统会把它拉回来。
+                        if (requestSelfRestart(pkg)) {
+                            askedSelf = true;
+                            msg.append("；已请求模块在该进程内自行退出（2 秒内）");
+                        } else {
+                            msg.append("；那个进程里没有模块，只能重启手机让它重新装入");
+                        }
                     }
+                    msg.append('\n');
                 }
-                if (anyFailed) {
+                if (anyFailed && !askedSelf) {
                     msg.append(killInBackground()).append('\n');
                     msg.append("仍不行就在 root 管理器的终端里执行：\n")
                             .append(RootShell.manualHint("kill -9 $(pidof com.miui.home)"))
                             .append('\n');
                 }
-                msg.append("system_server 里的改动要重启手机才生效");
+                if (anyFailed) {
+                    msg.append("root 的原因：").append(RootShell.diagnose()).append('\n');
+                }
+                msg.append(askedSelf
+                        ? "等三秒，诊断里的「装入」时间会变成新的那一刻"
+                        : "system_server 里的改动要重启手机才生效");
                 final String text = msg.toString();
                 runOnUiThread(new Runnable() {
                     public void run() {
-                        android.widget.Toast.makeText(SettingsActivity.this, text,
-                                android.widget.Toast.LENGTH_LONG).show();
+                        lastRestart = text;
+                        toast("重启作用域已执行，结果见下面的诊断卡片");
                         refreshDiag();
                     }
                 });
             }
         }).start();
+    }
+
+    /**
+     * 往远程设置里写一条「请重启」请求。返回 false 表示那个进程里没有模块（诊断里没有 boot），
+     * 写进去也没人接。
+     */
+    private boolean requestSelfRestart(String pkg) {
+        long boot = sp.getLong("diag." + pkg + ".boot", 0);
+        if (boot == 0) {
+            return false;
+        }
+        try {
+            sp.edit()
+                    .putLong(Prefs.K_RESTART, System.currentTimeMillis())
+                    .putString(Prefs.K_RESTART_PKG, pkg)
+                    .commit();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static String shortName(String pkg) {

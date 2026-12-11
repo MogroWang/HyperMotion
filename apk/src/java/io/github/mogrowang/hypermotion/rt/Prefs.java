@@ -39,6 +39,19 @@ public final class Prefs {
     public static final String K_SPEED = "speed";
     public static final String K_VELOCITY_GAIN = "velocity_gain";
 
+    // ---- 1.5.1 新增：让注入进程自己重启的请求（不需要 root）
+    /**
+     * 重启请求的时间戳（毫秒，wall clock）。注入进程的存活线程每 2 s 读一次，比自己的装入时刻
+     * 新、且包名对得上，就 {@code Process.killProcess(myPid())} —— 它是被系统拉起来的，会自己回来。
+     *
+     * <p>为什么需要这条路：改完作用域之后必须让目标进程重新加载模块，而「重启进程」在
+     * 没有 root 的设备上原本无解（应用的域不能给系统进程发信号，{@code am force-stop} 又会把
+     * 桌面留在停止状态）。模块自己就跑在那个进程里，让它自己退出是最短的那条路。
+     */
+    public static final String K_RESTART = "restart_request";
+    /** 请求针对哪个包（{@code com.miui.home} / {@code com.android.systemui}）。 */
+    public static final String K_RESTART_PKG = "restart_pkg";
+
     // ---- 风格预设。数值是四根 response（秒）：位置、尺寸、布局、修正。
     //      response 越小越快；标准档就是文章与逐帧测量给出的默认值。
     public static final int PRESET_STANDARD = 0;

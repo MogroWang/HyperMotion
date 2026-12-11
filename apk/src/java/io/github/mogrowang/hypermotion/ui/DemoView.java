@@ -115,6 +115,9 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         final VelocityFit fitW = new VelocityFit();
         long lastTau;
         float g;
+        /** 抓住这一帧时窗口的进度与手指位置：拖动从这里接着算，窗口不会在手里跳一下。 */
+        float grabP;
+        float grabY;
     }
 
     // ---- 引擎
@@ -197,6 +200,9 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
     private final M3 m;
     private float lastFingerY = -1;
     private long lastFingerTau;
+    /** 触摸自己的速度采样：和 {@link #velocityOf} 分开，否则两边互相覆写，HUD 与滞回都在抖。 */
+    private float lastTouchY;
+    private long lastTouchTau;
     /** 运行期出错时的说明；非 null 时循环已停，原因画在屏幕上。 */
     private String failure;
     private boolean scheduled;
@@ -439,6 +445,8 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             return true;
         }
         try {
+            // 时间基要跟帧循环同一个：手指按下时 tSim 已经被推进过，不能从 0 重新算，
+            // 否则接管的弹簧会以「τ=0」起步，画面上就是先定住再跳一下。
             long tau = (long) (tSim * 1e9);
             float x = e.getX();
             float y = e.getY();
@@ -446,20 +454,25 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
                 case android.view.MotionEvent.ACTION_DOWN: {
                     if (!manual) {
                         // 脚本的手和用户的手不能同时在拖同一个窗口：一碰就接管。
-                        playManual();
-                        tau = 0;
+                        // 注意是 enterManual 而不是 playManual —— 后者会清空窗口，
+                        // 正在飞的那一段会当场消失（「一碰就闪一下」就是这么来的）。
+                        enterManual();
                     }
                     downX = x;
                     downY = y;
                     fingerX = x;
                     fingerY = y;
+                    lastTouchY = y;
+                    lastTouchTau = tau;
                     grabbed = false;
                     pendingIcon = hitIcon(x, y);
-                    int w = hitWindow(x, y);
-                    if (pendingIcon < 0 && w >= 0) {
-                        // 抓的是已经在飞的窗口：这是打断，不是打开。
-                        Win win = wins.get(w);
+                    int wi = hitWindow(x, y);
+                    // 手指压在一个还在飞的窗口上：那是打断（抓住它），不是再打开。
+                    // 只有压在「已经落地的窗口」上时才让位给图标 —— 那种窗口本来就该点它自己。
+                    if (wi >= 0 && !wins.get(wi).closed) {
+                        Win win = wins.get(wi);
                         scene.icon = win.icon;
+                        pendingIcon = -1;
                         if (!win.motion.isSettled(spec)) {
                             interrupts++;
                         }
@@ -468,6 +481,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
                         fingerDown = grabbed;
                         facts.gestureActive = grabbed;
                     }
+                    invalidate();
                     return true;
                 }
                 case android.view.MotionEvent.ACTION_MOVE: {
@@ -476,7 +490,11 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
                     }
                     fingerX = x;
                     fingerY = y;
-                    lastFingerV = Math.abs(velocityOf(fingerY));
+                    if (lastTouchTau != 0 && tau > lastTouchTau) {
+                        lastFingerV = Math.abs((y - lastTouchY) / ((tau - lastTouchTau) / 1e9f));
+                    }
+                    lastTouchY = y;
+                    lastTouchTau = tau;
                     if (!grabbed) {
                         if (Math.hypot(x - downX, y - downY) < slop) {
                             return true;
@@ -508,6 +526,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
                     grabbed = false;
                     pendingIcon = -1;
                     fingerDown = false;
+                    lastTouchTau = 0;
                     facts.gestureActive = false;
                     return true;
                 }
@@ -519,6 +538,34 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             fail(t);
             return true;
         }
+    }
+
+    /**
+     * 从脚本切到实操，<b>但不清空正在飞的窗口</b>。
+     *
+     * <p>原来这里调 {@code playManual()}，它顺手 {@code reset()} 了场景：手指一落，正在飞的窗口
+     * 当场消失、桌面缩放从 0.84 跳回 1.0 —— 一次明显的闪烁，而且「抓住飞行中的窗口」这条
+     * 路径永远也走不到（窗口刚被清空）。现在只停脚本，窗口继续飞。
+     */
+    private void enterManual() {
+        if (manual) {
+            return;
+        }
+        manual = true;
+        sceneIndex = -1;
+        scene = new Scene();
+        scene.icon = 2;
+        keyIndex = 0;
+        cur = null;
+        dragWin = -1;
+        grabbed = false;
+        pendingIcon = -1;
+        fingerDown = false;
+        facts.gestureActive = false;
+        if (onManual != null) {
+            onManual.run();
+        }
+        invalidate();
     }
 
     /** 手指下面有没有图标。 */
@@ -662,9 +709,21 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         w.g = genieOn ? (float) Genie.g(iconCy(scene.icon), full) : 0f;
         w.opening = false;
         w.motion.setGenie(w.g, w.motion.rect, tau, params, false);
+        // 抓住的地点就是起点：进度按窗口当前的尺寸反推，手指的绝对位置不参与。
+        // 否则「在飞行途中按住它」的第一帧会把窗口拽到手指算出来的位置 —— 那一跳就是
+        // 「打断时闪一下」。
+        w.grabP = progressOf(w.motion.rect, w.icon);
+        w.grabY = fingerY;
         w.fitCy.reset();
         w.fitW.reset();
         w.lastTau = tau;
+    }
+
+    /** 一个矩形在「全屏 ⇄ 图标」之间的进度：0 是全屏，1 是图标。 */
+    private float progressOf(Rect r, int icon) {
+        float fullW = full.width();
+        float iconW = iconRect(icon).width();
+        return clamp01((fullW - r.width()) / Math.max(1f, fullW - iconW));
     }
 
     /** 拖动：窗口 1:1 跟着手指，并记录它在屏幕上的位置与宽度。 */
@@ -675,9 +734,10 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         Win w = wins.get(dragWin);
         float p;
         if (manual) {
-            // 实操：窗口跟的是手指的绝对位置 —— 手指在全屏中心时窗口全开，移到图标中心时缩成图标。
-            // 不用「从按下的地方算起」：用户可能从窗口中间抓住它，那样进度一上来就饱和。
-            p = GestureProgress.progress(fingerY, full.centerY(), iconCy(w.icon));
+            // 实操：从「抓住的那一点」接着算，位移按全屏中心到图标的距离归一。
+            // 不用手指的绝对位置 —— 在飞行途中按住窗口时，那会让窗口当场跳一下。
+            float travel = Math.max(1f, full.centerY() - iconCy(w.icon));
+            p = clamp01(w.grabP + (fingerY - w.grabY) / travel);
         } else {
             float travel = Math.max(1f, dragStartY - iconCy(w.icon));
             p = clamp01((dragStartY - fingerY) / travel);
@@ -728,24 +788,26 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         }
         Win w = wins.get(idx);
         scene.icon = icon;
-        if (w.active && !w.closed && !w.motion.isSettled(spec) && !w.opening) {
-            // 飞回途中又点开：掉头，速度保留
-            w.g = -w.g;
-            w.motion.interrupt(full, tau, params, w.g, true);
+        if (w.active && !w.closed) {
+            // 已经在飞（不管上一段是打开还是关闭）：换终点，位置与速度都保留。
+            // 1.5.0 这里按 opening 分了支，关闭中的窗口会走 start() —— 它把位置重置回图标，
+            // 画面上就是一次明显的跳变（连点两下图标最明显）。
+            w.g = genieOn ? (float) Genie.g(iconCy(icon), full) : 0f;
+            w.motion.interrupt(full, tau, params, -w.g, true);
             w.opening = true;
             interrupts++;
-        } else {
-            w.active = true;
-            w.closed = false;
-            w.icon = icon;
-            w.g = genieOn ? (float) Genie.g(iconCy(icon), full) : 0f;
-            // 打开时慢行贴着图标，符号与关闭时相反
-            w.motion.start(iconRect(icon), full, 0, 0, 0, tau, params, -w.g, true, spec);
-            // start() 只摆好弹簧，不更新网格缓存；不求值的话第一帧会拿全 0 的 ws/cs/ys
-            // 去建渐变色标（退化几何，画出来是一堆零宽的行）。
-            w.motion.evaluate(tau, spec);
-            w.opening = true;
+            return;
         }
+        w.active = true;
+        w.closed = false;
+        w.icon = icon;
+        w.g = genieOn ? (float) Genie.g(iconCy(icon), full) : 0f;
+        // 打开时慢行贴着图标，符号与关闭时相反
+        w.motion.start(iconRect(icon), full, 0, 0, 0, tau, params, -w.g, true, spec);
+        // start() 只摆好弹簧，不更新网格缓存；不求值的话第一帧会拿全 0 的 ws/cs/ys
+        // 去建渐变色标（退化几何，画出来是一堆零宽的行）。
+        w.motion.evaluate(tau, spec);
+        w.opening = true;
     }
 
     private int ensureWindow(int icon, long tau) {
@@ -865,7 +927,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             w.closed = true;
             long frame = 8_300_000L;
             if (handoff == 0) {
-                w.flyingUntil = tau;
+                w.flyingUntil = tau + frame;
                 w.iconFrom = tau + frame;
             } else if (handoff == 1) {
                 w.flyingUntil = tau + frame;
@@ -873,6 +935,12 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             } else {
                 w.flyingUntil = tau;
                 w.iconFrom = tau;
+            }
+            // 飞行中的窗口一直留到真实图标出现的那一刻。原来「立刻藏」会让两者之间空一帧，
+            // 桌面上就是一次闪缺 —— 图 11 要展示的正是这个，但演示页默认不该闪。
+            // 三种模式的差别仍然看得到：真实图标出现的时刻分别是 +1 帧 / 现在 / 现在。
+            if (w.flyingUntil < w.iconFrom) {
+                w.flyingUntil = w.iconFrom;
             }
             iconCh.retarget(1.0, tau);
         }
@@ -990,6 +1058,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
                 drawWindow(c, win);
             }
         }
+        drawHomeBar(c, w, h);
         if (fingerDown) {
             fill.setShader(null);
             fill.setColor(0x28FFFFFF);
@@ -1000,6 +1069,45 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             fill.setAlpha(255);
         }
         drawHud(c);
+    }
+
+    /**
+     * 底部小白条：手势提示，也是「这一屏可以上滑回家」的唯一可见线索。
+     *
+     * <p>它压在所有窗口之上（系统的手势条就是这样），在深色壁纸上偏白、压着浅色窗口时偏灰，
+     * 否则白条落在白色窗口上会看不见。窗口还在飞的时候跟着它一起淡，落地后回到常态。
+     */
+    private void drawHomeBar(Canvas c, int w, int h) {
+        float bw = Math.min(w * 0.34f, m.dpf(132));
+        float bh = Math.max(m.dpf(4.5f), h * 0.0042f);
+        float by = h - bh - Math.max(m.dpf(7), h * 0.009f);
+        float cy = by + bh / 2f;
+        boolean overLight = false;
+        for (Win win : wins) {
+            if (!win.active || win.closed) {
+                continue;
+            }
+            Rect r = win.motion.rect;
+            if (r.left <= w / 2f && r.right >= w / 2f && r.bottom >= cy && r.top <= cy) {
+                overLight = true;
+            }
+        }
+        int alpha = 200;
+        for (Win win : wins) {
+            if (!win.active || win.closed) {
+                continue;
+            }
+            // 窗口正在收/放的时候它跟着淡一点，别抢正在动的画面
+            if (!win.motion.isSettled(spec)) {
+                alpha = 150;
+            }
+        }
+        fill.setShader(null);
+        fill.setColor(overLight ? 0xFF2A2E38 : 0xFFFFFFFF);
+        fill.setAlpha(overLight ? 120 : alpha);
+        tmp.set(w / 2f - bw / 2f, by, w / 2f + bw / 2f, by + bh);
+        c.drawRoundRect(tmp, bh / 2f, bh / 2f, fill);
+        fill.setAlpha(255);
     }
 
     /**

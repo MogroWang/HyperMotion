@@ -103,6 +103,19 @@ su 卡住时超时形同虚设。
 - **三参 `setMatrix` 自己不落 native。** AOSP 里它把矩阵拆成四参 `setMatrix` + `setPosition`
   再调一遍，这两个调用同样会走进 hook —— 同一帧被观测两次、偏移被叠两遍。
   外层 `proceed` 期间靠 `rt/Reentry` 挡住，别把它当多余的间接层删掉。
+- **`su` 的候选路径不要用 `canExecute()` 预筛。** 预筛会把 KernelSU / APatch 那种「文件在、
+  但当前域 stat 不到可执行位」的 su 直接跳过，最后一个都没试，只报一句「没有可用的 su」——
+  1.5.1 之前的「su 无法运行」就是这个。每条候选都真的 exec 一次，errno 留在
+  `RootShell.Result.trail` 里；子进程的 `PATH` 要显式加上各家 su 的目录（前缀，别覆盖）。
+- **没有 root 也能重启作用域：让注入进程自己退出。** 设置页写 `restart_request` + 包名，
+  注入进程的存活线程每 2 s 看一次，比自己 `bootAt` 新就 `killProcess(myPid())`。
+  **`system_server` 绝不走这条**（那是整机重启），这个判断在 `honorRestartRequest` 里，别删。
+- **演示页里「一碰就重置」是最容易犯的错。** `ACTION_DOWN` 里必须 `enterManual()`（停脚本、
+  保留窗口），不能用 `playManual()` —— 后者会 `reset()`，正在飞的窗口当场消失、桌面缩放跳回去。
+- **交接要留到真实图标出现。** 「立刻藏」模式下飞行窗口与真实图标之间那一帧两边都没有，
+  桌面上就是一次闪缺；`flyingUntil` 至少取到 `iconFrom`。图 11 的差别看的是真实图标的时刻。
+- **抓住飞行中的窗口要从「抓住的那一点」接续。** 进度按手指绝对位置算的话，第一帧会把窗口
+  拽到手指算出来的位置（一次明显的跳变）。`beginDrag` 记下 `grabP`/`grabY`，`drag` 从那里接着算。
 - **别用 `killall` / `pkill -f` 重启进程。** toybox 的 `killall` 按 comm 匹配，comm 被截到
   15 个字符（`com.android.systemui` 有 20 个）；`pkill -f com.miui.home` 会匹配到我们自己那条
   命令行，把自己的 shell 杀掉。用 `pidof` 拿 pid 再 `kill`，让系统自己把进程拉回来。

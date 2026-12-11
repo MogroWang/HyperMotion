@@ -159,6 +159,9 @@ public final class MotionRuntime {
                             return;
                         }
                         publishAlive();
+                        if (honorRestartRequest()) {
+                            return;
+                        }
                     }
                 }
             }, "HyperMotion-diag");
@@ -166,6 +169,58 @@ public final class MotionRuntime {
             t.start();
         } catch (Throwable t) {
             HLog.w("存活线程起不来，诊断只剩帧心跳：" + t);
+        }
+    }
+
+    /**
+     * 设置页请求重启本进程时，自己退出（不需要 root）。
+     *
+     * <p>为什么这件事由注入进程自己做：改完设置必须让目标进程重新加载模块，而没有 root 时
+     * 应用域既不能给系统进程发信号，{@code am force-stop} 又会把桌面停在停止状态。模块就在那个
+     * 进程里，{@code killProcess(myPid())} 等价于一次崩溃 —— 系统会把它拉回来，模块跟着重新装入。
+     *
+     * <p>三条硬约束：<b>system_server 绝不自杀</b>（那是整机重启）；只认比自己装入时刻新的请求
+     * （{@code bootAt} 之前的请求是旧的，可能来自上一次会话）；包名要对得上。
+     *
+     * @return true 表示已经发出退出，调用方不要再循环
+     */
+    private boolean honorRestartRequest() {
+        if (kind == Kind.SYSTEM_SERVER) {
+            return false;
+        }
+        SharedPreferences sp = prefs.raw();
+        if (sp == null) {
+            return false;
+        }
+        try {
+            long req = sp.getLong(Prefs.K_RESTART, 0L);
+            if (req <= bootAt) {
+                return false;
+            }
+            String target = sp.getString(Prefs.K_RESTART_PKG, null);
+            if (target != null && target.length() > 0 && !target.equals(kind.pkg)) {
+                return false;
+            }
+            HLog.w("按设置页的请求重启进程 " + kind.pkg + "（" + (System.currentTimeMillis() - req)
+                    + " ms 前发出的）");
+            // 把请求标记为已消费：万一系统把本进程拉起来之后 prefs 还没来得及清，
+            // 新进程的 bootAt 已经比它新，条件自然不成立，不会反复自杀。
+            try {
+                sp.edit().putLong(Prefs.K_RESTART, 0L).commit();
+            } catch (Throwable ignored) {
+                // 写不进去也没关系：bootAt 已经把它挡在外面了。
+            }
+            try {
+                Thread.sleep(150);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            android.os.Process.killProcess(android.os.Process.myPid());
+            Runtime.getRuntime().halt(0);
+            return true;
+        } catch (Throwable t) {
+            HLog.w("处理重启请求失败：" + t);
+            return false;
         }
     }
 

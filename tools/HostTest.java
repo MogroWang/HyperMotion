@@ -542,6 +542,26 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         check("重试计数确实走了两次", count.isFile() && readAll(count).trim().equals("2"),
                 readAll(count).trim());
 
+        // 1.5.1：不再用 canExecute() 预筛候选路径。预筛会把 KernelSU 那种「存在但当前域
+        // 不能 stat 成可执行」的 su 直接跳过，最后一个都没试，只报一句「没有可用的 su」。
+        RootShell.Result rn = RootShell.run("echo x", new String[]{"/nonexistent/su"}, 2);
+        check("不存在的 su 也会被真的试一次（留下 errno）",
+                !rn.ok() && (rn.trail.contains("error=2") || rn.trail.toLowerCase().contains("no such")),
+                "trail=" + rn.trail.trim());
+        check("errno 能翻成「没装 root / 路径不可见」",
+                rn.classification().contains("su"), rn.classification());
+        check("被拒绝时给出「去授权」的结论",
+                new RootShell.Result(1, "su: permission denied", "su").classification()
+                        .contains("授权"));
+        check("超时的结论是「管理器没响应」",
+                new RootShell.Result(-1, "等待超时（4 秒）", "su").classification()
+                        .contains("没有响应"));
+        RootShell.Result pr = RootShell.probe(new String[]{suUid0.getAbsolutePath()}, 5);
+        check("probe() 报 root 可用并带路径", pr.ok() && pr.output.contains("root 可用")
+                && pr.output.contains("su-uid0"), pr.output);
+        check("probe() 对 uid=2000 说清楚不是 root",
+                !RootShell.probe(new String[]{suUid2000.getAbsolutePath()}, 5).ok());
+
         System.out.println("\n18. 实操手势：手指位置 → 进度，松手回不回家");
         // 图标在屏幕上半部分：往上拖是回家。
         check("手指在全屏中心 → 进度 0",
