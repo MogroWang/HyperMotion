@@ -23,8 +23,9 @@ import io.github.mogrowang.hypermotion.rt.MotionRuntime;
  *       {@link XposedModuleInterface.ModuleLoadedParam} 里直接可读。
  * </ul>
  *
- * <p>注入范围只放两个包：桌面与 SystemUI。{@code system}（system_server）刻意不放进 scope ——
- * 这一版没有任何功能需要它，而 system_server 里出问题要重启整机。
+ * <p>注入范围三个：桌面、SystemUI 与 {@code system}（system_server）。第三个是 1.3.0 补上的 ——
+ * 窗口的位置与缩放由窗口管理器在 system_server 里写事务，不注入它就看不到「打开应用」那段写入。
+ * 可以在设置里单独关掉（高级设置 → 注入 system_server）。
  */
 public final class Module extends XposedModule {
 
@@ -32,6 +33,7 @@ public final class Module extends XposedModule {
     private static final int MIN_SDK = 34;
 
     private boolean installed;
+    private boolean serverInstalled;
 
     @Override
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
@@ -51,11 +53,42 @@ public final class Module extends XposedModule {
                 + "，API " + getApiVersion() + "）");
     }
 
+    /**
+     * system_server：窗口过渡的矩阵是窗口管理器在这里写的。
+     *
+     * <p>1.3.0 之前作用域里没有 {@code system}，于是「打开应用」那段写入一次都看不到 ——
+     * 这就是「动画效果在作用域里不生效」的结构性原因。挂的东西与桌面那边完全一样
+     * （{@code SurfaceControl$Transaction} 的公共面），不碰任何小米私有类。
+     *
+     * <p>这里出问题要重启整机，所以：只在设置里开着的时候注入；拦截体里的异常一律退回
+     * {@code proceed()}；连续三次异常自动降级为旁路。
+     */
     @Override
     public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
-        // 只有把 "system" 放进 scope.list 才会走到这里。这一版不做事，只留一行记录，
-        // 方便排查时区分「没注入」和「注入了但没做事」。
-        HLog.i("system_server 已注入（只读）：Android " + Build.VERSION.SDK_INT);
+        if (serverInstalled) {
+            return;
+        }
+        serverInstalled = true;
+        HLog.i("system_server 已注入：Android " + Build.VERSION.SDK_INT);
+        android.content.SharedPreferences remote = null;
+        try {
+            remote = getRemotePreferences(io.github.mogrowang.hypermotion.rt.Prefs.GROUP);
+        } catch (Throwable t) {
+            HLog.w("框架没给远程设置，全部用默认值：" + t);
+        }
+        MotionRuntime rt = MotionRuntime.setup(MotionRuntime.Kind.SYSTEM_SERVER, remote);
+        if (!rt.prefs().systemServer()) {
+            HLog.i("设置里关掉了 system_server 注入，只留旁路");
+            return;
+        }
+        Hooks hooks = new Hooks(this, rt, null);
+        try {
+            hooks.install(param.getClassLoader());
+        } catch (Throwable t) {
+            HLog.e("注入 system_server 失败，保持原样", t);
+        }
+        HLog.i("system_server：" + hooks.report());
+        HLog.i(rt.report());
     }
 
     @Override

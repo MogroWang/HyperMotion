@@ -277,6 +277,70 @@ final class M3 {
         void onChanged(float v);
     }
 
+    interface IntC {
+        void onChanged(int v);
+    }
+
+    /**
+     * 分段选择：一排等宽的药丸，选中的那个填主色。
+     *
+     * <p>风格预设用它 —— 五个短标签在窄屏上刚好放得下，比下拉菜单少一次点击。
+     */
+    static final class Segmented extends LinearLayout {
+
+        private final M3 m;
+        private final TextView[] items;
+        private int selected;
+        IntC onChange;
+
+        Segmented(M3 m, String[] labels, int selected) {
+            super(m.ctx);
+            this.m = m;
+            this.selected = selected;
+            setOrientation(HORIZONTAL);
+            items = new TextView[labels.length];
+            for (int i = 0; i < labels.length; i++) {
+                final int index = i;
+                TextView t = m.text(labels[i], 12.5f, m.onSurface, 600);
+                t.setGravity(Gravity.CENTER);
+                t.setPadding(m.dp(6), m.dp(10), m.dp(6), m.dp(10));
+                t.setOnClickListener(new OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        select(index);
+                        if (onChange != null) {
+                            onChange.onChanged(index);
+                        }
+                    }
+                });
+                LayoutParams lp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f);
+                if (i > 0) {
+                    lp.leftMargin = m.dp(6);
+                }
+                addView(t, lp);
+                items[i] = t;
+            }
+            apply();
+        }
+
+        /** 只改选中态，不回调（预设被别处改掉时用）。 */
+        void select(int index) {
+            if (index < 0 || index >= items.length) {
+                return;
+            }
+            selected = index;
+            apply();
+        }
+
+        private void apply() {
+            for (int i = 0; i < items.length; i++) {
+                boolean on = i == selected;
+                items[i].setBackground(m.shape(on ? m.primary : m.surfaceHigh, 999));
+                items[i].setTextColor(on ? m.onPrimary : m.onSurface);
+            }
+        }
+    }
+
     private GradientDrawable track(float radiusFactor) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(blend(primary, surface, 0.70f));

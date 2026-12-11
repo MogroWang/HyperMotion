@@ -14,6 +14,7 @@ PID=$(pidof surfaceflinger)
 if [ -z "$PID" ]; then
   echo "boot_completed 后 60 s 仍没有 surfaceflinger，退回原厂" >> "$LOG"
   touch "$DATA/disable"
+  setprop persist.hypermotion.sf 0
   exit 0
 fi
 UPTIME=$(awk '{print int($1)}' /proc/$PID/stat 2>/dev/null)

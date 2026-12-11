@@ -2,6 +2,85 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.0] — 2026-12-12
+
+五个问题一起修：动画在作用域内没生效、复刻不完全、演示一点就崩、重启作用域按钮不可用、
+签名不固定。设置页同时重排成「基础 / 高级」两层。
+
+### 修复
+
+- **动画效果在作用域内不生效。** 三个互相独立的原因，缺一个都白搭：
+
+  1. **作用域里没有 `system`。** 窗口过渡的矩阵是窗口管理器在 **system_server** 里写的
+     （`SurfaceControl.Transaction.setMatrix` / `setPosition`），桌面进程只是看着。
+     1.2.x 只勾 `com.miui.home` 与 `com.android.systemui`，那段写入模块永远看不到 ——
+     这就是「开了没效果」最常见的原因。现在 `scope.list` 加了 `system`，
+     入口是 `onSystemServerStarting`（API 102），装的是 `SystemServerHooks`：
+     只挂事务四个方法，**不碰触摸、不引用任何 ROM 私有类**。某个固件上出问题的话，
+     高级设置里可以单独关掉注入。
+  2. **总开关从来没被读过。** `Prefs.enabled()` 有值、有界面、却没有任何一处调用它 ——
+     关掉总开关，注入进程照旧改写。现在 `MotionRuntime` 起来时先看它。
+  3. **偏移被写到了每一层。** `Additive` 没有记下目标图层，一帧里所有被写过的图层都吃到了
+     同一个偏移。现在带 `layerId`，`isFor(id)` 不匹配就不动。
+
+- **动画复刻不完全：genie 变形整条路是死的。** `Sf.setGenie` / `Sf.clearStretch` /
+  `Prefs.genie()` 一次都没被调用过 —— 代码在，线没接。现在接管飞行时用 9 行 `WindowMotion`
+  算每行宽度与中心，`Genie.fitLayerSpace` 把屏幕空间的行反变换回图层视口、归一化后拟合成两行，
+  **写进调用方那一次事务**（`setStretchEffect`），飞行结束后显式清掉，不把变形留在别人的图层上。
+
+  仍然标实验性，并且多了一道闸：只有 `persist.hypermotion.sf=1`（`ksu-hypermotion` 成功
+  bind mount 之后才设）才会写。原厂合成器上一次 `setStretchEffect` 都不会发。
+
+- **点「运动演示」当场闪退。** `WindowMotion` 的 `ys/ws/cs` 写死成 `new double[Genie.ROWS]`（9），
+  而演示页用 24 行 —— 一 `evaluate` 就是 `ArrayIndexOutOfBoundsException: Index 9 out of bounds
+  for length 9`。宿主机测试只跑 9 行，所以从没抓到。现在数组按行数分配，`ensureGeometry` 在
+  `start/update/copyFrom` 里都兜一遍，`rowGeometry` 按输出缓冲的长度截断。
+  另外演示页整体加了兜底：`doFrame` / `onDraw` / chip 点击 / 初始化都包起来，
+  出错就把原因画在屏幕上并写 logcat —— 诊断工具自己崩掉就什么都查不了了。
+
+- **「重启作用域」按钮不可用（su 不可用）。** 原来只有一条 `exec("su", "-c", …)`：
+  路径不对、写法不被那个 su 接受、或者 stderr 被丢掉，都会变成一句没有信息量的失败。
+  新的 `RootShell` 试 7 条候选路径 × 3 种写法（`su -c` / `su 0 sh -c` / 走 stdin），
+  10 秒超时，stdout 与 stderr 合并读回，失败时把原因和可手动执行的命令都给出来。
+  实在拿不到 root 就退到 `killBackgroundProcesses`（manifest 里补了
+  `KILL_BACKGROUND_PROCESSES`），并说清楚「桌面可能已重启、系统界面通常需要 root」。
+
+- **APK 签名不固定。** 1.2.x 的 `build.sh` 找不到 keystore 就现生成一把，
+  于是每次出包证书都不同，装机只能先卸载（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`），
+  设置和模块状态一起丢。现在调试密钥对**跟着仓库走**（`apk/keys/`），签完核对证书
+  SHA-256 指纹，对不上 `DEBUG_CERT_SHA256` 直接失败；打包时间戳也钉死了，
+  同样的源码两次构建**逐字节相同**（`shasum -a 256 out/HyperMotion.apk` 已验证）。
+
+  私钥用 DER 编码的 PKCS#8（`debug-key.pk8`）：apksigner 的 `--key` 只认这个，
+  喂 PEM 会报 `Not an RSA, EC, or DSA private key`。`build.sh` 还会核对 `.pem` 与 `.pk8`
+  是同一把钥匙。发布密钥（`signing/release.jks`）仍然不进仓库，手续见 `signing/README.md`。
+
+  顺带把另一个也会挡住覆盖安装的东西对齐了：`versionCode` 现在由版本名算出来
+  （1.3.0 → 10300），与 CI 同一算法。之前本地写死 121、CI 按 tag 算 10201，
+  装了 Release 的包再装本地包会被当成降级。
+
+### 新增
+
+- **基础设置。** 设置页重排成两层：
+
+  - **基础**：启用、风格预设（标准 / 跟手 / 柔和 / 轻快 / 自定义）、动画速度 0.6–1.6×、
+    跟手强度 0–150%、窗口变形开关、重启作用域。
+  - **高级设置**（默认折叠）：原来那一整套 —— 加法偏移、接管、注入 system_server、滞回、
+    四根 response、θ、δ、详细日志、恢复默认设置。
+
+  预设写的**就是**高级设置里那四根 response，所以两层不会各说各话：动过高级滑块，
+  预设自动变成「自定义」。速度是乘在四根 response 上的倍率，跟手强度是交给弹簧的初速度占
+  「窗口在屏幕上速度」的比例（0% 就是系统原来的曲线）。
+
+- **回归测试。** `HostTest.java` 53 → 65 项：新增一组 24 行网格（越界、几何有限、
+  短缓冲安全、copy）与一组 `Genie.fitLayerSpace`（图层空间拟合、退化保护）。
+  `verify_motion.py` 46 项不变，`sf_patch.py --selftest` 通过。
+
+### 说明
+
+- 1.3.0 的「可用」仍然指引擎层面的测试与代码走查，**没有真机实测**；
+  genie 那一半继续标实验性。README 的状态表与限制一节照此写。
+
 ## [1.2.1] — 2026-12-11
 
 补一个 1.2.0 没覆盖到的结构性缺口。

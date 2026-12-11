@@ -22,12 +22,13 @@
 
 | 部分 | 状态 | 说明 |
 |---|---|---|
-| 运动引擎（`core/`） | **可用，已测** | 纯 Java、无 Android 依赖，主机上 53 项断言 + 46 项独立重算，全部通过 |
+| 运动引擎（`core/`） | **可用，已测** | 纯 Java、无 Android 依赖，主机上 65 项断言 + 46 项独立重算，全部通过 |
 | 运动演示（app 内） | **可用，按文章复刻** | 24 行网格、8 个情境、慢放、逐行显示，图 3/6/7/11 的现象都能切换着看 |
 | 加法偏移（默认开） | **可用** | 松手速度补进系统曲线，不依赖任何固件类名；Δv 可忽略时明确记一行 |
 | 接管打开动画（默认开） | **实验性** | 过渡检测触发（点图标也会），终点取全屏，用弹簧直接驱动图层矩阵 |
+| system_server 注入（默认开） | **可用，1.3.0 新增** | 窗口过渡的矩阵是窗口管理器在 system_server 里写的 —— 1.3.0 之前作用域里没有它，模块根本看不到那段写入 |
 | 诊断 | **可用** | 注入进程每秒一次心跳，设置页直接读得到：写入 / 松手 / 修正 / Δv |
-| genie 变形 | **实验性** | 需按你自己的固件构建 SurfaceFlinger 补丁；着色器 uniform 映射待核对 |
+| genie 变形 | **实验性** | 1.3.0 起真正接上了（`setStretchEffect`，写进同一次事务）；需按你自己的固件构建 SurfaceFlinger 补丁，**没打补丁时由 `persist.hypermotion.sf` 挡住，绝不往原厂合成器写** |
 | 结构化接管（整段飞行由本模块驱动） | **未接入** | 需要固件里的过渡类。小米那类名逐版本改名 |
 
 不打 SurfaceFlinger 补丁完全能用：窗口以矩形飞行，没有「倒进图标」的形状。
@@ -40,6 +41,9 @@
 APK 从 [Actions](../../actions/workflows/build.yml) 拿：推上去（或打 `v*` tag）就会构建并挂到
 Release。本地想自己出包也可以，`./apk/build.sh`（只需 Android SDK，不需要 Gradle）。
 
+**签名是固定的**：调试密钥对跟着仓库走（`apk/keys/`），构建完还会核对证书指纹。
+1.3.0 之前每次缺 keystore 就现生成一把，于是每次升级都得先卸载 —— 现在直接覆盖安装。
+
 ```sh
 adb install -r HyperMotion.apk
 ```
@@ -50,14 +54,18 @@ adb install -r HyperMotion.apk
 |---|---|---|
 | `com.miui.home` | 系统桌面 | **必需** —— 手势、窗口过渡、图层写入都在这里 |
 | `com.android.systemui` | 系统界面 | **必需** —— 触摸时间戳，后续导航条通道 |
-| `system` | 系统框架 / system_server | **不用勾** —— 这一版没有任何功能需要它 |
+| `system` | 系统框架 / system_server | **必需（1.3.0 起）** —— 窗口过渡的矩阵在这里写。少勾这一项就是「开了没效果」最常见的原因；万一某个固件上它出问题，可在设置页的高级设置里单独关掉注入 |
 
 子进程（如 `com.miui.home:recents`）不会被注入。勾完重启对应进程：
 
 ```sh
 adb shell su -c 'killall com.miui.home'
 adb shell su -c 'killall com.android.systemui'
+# system_server 没法单独重启 —— 这部分要重启手机
 ```
+
+设置页的**「重启作用域」**按钮做的是同一件事（自动探测 7 条 `su` 路径、三种写法，
+拿不到 root 时退到结束后台进程并把原因说清楚），不用连电脑。
 
 建议先开 app 里的**「运动演示」**：它跑的是同一套引擎，不重启、不注入就能确认加速度曲线、
 落地时机、掉头时有没有停顿是不是你要的。
@@ -67,7 +75,8 @@ adb shell su -c 'killall com.android.systemui'
 | 看到什么 | 含义 |
 |---|---|
 | 没有心跳 | 模块没启用 / 框架不是 API 102 / 进程没重启。先点「重启作用域」 |
-| 有心跳，写入 0 | 过渡不走 `setMatrix`/`setPosition` 这条路 —— 可能在 system_server |
+| 桌面与系统界面有心跳，`system` 没有 | 作用域里没勾 `system`，或勾了没重启手机 |
+| 有心跳，写入 0 | 过渡既不走 `setMatrix`/`setPosition` 也不走 `setGeometry` —— 这条固件把过渡写在别处 |
 | 写入很多，修正 0 且 Δv 很小 | 系统的曲线本来就带着手指速度，没有可修的东西 |
 | 修正 > 0 但仍然「看不出」 | 看 Δv 的大小：几十 px/s 的交接确实几乎看不见 |
 
@@ -99,12 +108,19 @@ apk/src/java/io/github/mogrowang/hypermotion/
 │   └── MotionController  把上面串成每帧一条流水线
 ├── rt/       运行时：观察触摸与图层写入、帧驱动、加法偏移、接管、合成器事务
 ├── xposed/   API 102 入口（Module）、失败即降级的 hook 包装、按实证等级分层的目标解析
+│   ├── TransactionHooks  setMatrix / setPosition / setGeometry / setAlpha —— 三个作用域共用
+│   ├── LauncherHooks     桌面与系统界面：委托给 TransactionHooks
+│   └── SystemServerHooks system_server：只挂事务，不碰触摸、不引用任何 ROM 私有类
 └── ui/       M3 Expressive 设置页 + 按文章复刻的运动演示
+    ├── SettingsActivity  基础（预设 / 速度 / 跟手强度 / 变形 / 重启作用域）+ 折叠的高级设置
+    ├── RootShell         7 条 su 路径 × 3 种写法，带超时与 stderr，拿不到 root 时明确报原因
+    └── DemoActivity      24 行网格的本地复刻，任何异常都画在屏幕上而不是闪退
 
 apk/libs/     libxposed API 102（compileOnly，绝不进 APK；构建与 CI 都有检查）
+apk/keys/     固定的调试密钥对（故意进仓库：签名固定才能覆盖安装，见 signing/README.md）
 apk/src/resources/META-INF/xposed/   module.prop / java_init.list / scope.list
 ksu-hypermotion/  SurfaceFlinger 补丁模块 + genie 着色器 + 按内容打补丁的工具
-tools/        主机测试：HostTest.java（53 项）、verify_motion.py（46 项）
+tools/        主机测试：HostTest.java（65 项）、verify_motion.py（46 项）
 docs/         架构对照（文章每节 → 哪段代码）、HyperOS 3 适配笔记
 ```
 
@@ -117,9 +133,14 @@ docs/         架构对照（文章每节 → 哪段代码）、HyperOS 3 适配
 衰减到 0。位置连续、速度等于手指松开时窗口在屏幕上的速度。这是 UIKit 从 iOS 8 起的 additive
 动画。好处是**不需要知道系统的曲线是什么、终点在哪**，所以不依赖任何固件类名 —— 装上去就有效果。
 
-**接管（默认关）**：用弹簧直接驱动图层的缩放与平移，目标取全屏。只有「打开应用」这一类终点
+**接管（默认开）**：用弹簧直接驱动图层的缩放与平移，目标取全屏。只有「打开应用」这一类终点
 已知；关闭的终点是某个图标、位置不可知，所以关闭不接管。它更容易误伤（认错图层窗口会飞错
-方向），放在开关后面。
+方向），所以在设置页的高级设置里留了开关。
+
+**变形（1.3.0 起真正接上）**：接管飞行时，用 9 行 `WindowMotion` 算出每行的宽度与中心，
+经 `Genie.fitLayerSpace` 反变换回图层视口并拟合成两行，同一次事务里写 `setStretchEffect`；
+飞行结束后在同一路径上显式清掉，免得把变形留在别人的图层上。只有打过 SurfaceFlinger 补丁
+（`persist.hypermotion.sf=1`）才会写 —— 原厂合成器上这条路径整个不启用。
 
 `Δv` 可忽略时（系统曲线本来就带着手指的速度），加法偏移什么都不做，日志里会写一行
 「系统的曲线本来就跟手，不介入」—— 这不是失效，是这段时间确实没什么可修的。**这也是为什么
@@ -127,15 +148,16 @@ docs/         架构对照（文章每节 → 哪段代码）、HyperOS 3 适配
 
 ## 如果看起来还是没效果
 
-先看诊断卡片，再看 logcat（`adb logcat -s HyperMotion`）里的三行：
+先看诊断卡片，再看 logcat（`adb logcat -s HyperMotion`）里的几行：
 
 ```
 装入 com.miui.home（HyperOS …）          ← 框架注入成功
-已挂 Transaction.setMatrix               ← 真正干活的 hook 装上了
+system_server 已注入：Android 36          ← 重启手机后才有；没有它就看不到窗口过渡
+已挂 tx.setMatrix                         ← 真正干活的 hook 装上了
 松手 layer=… v=(…) px/s                  ← 松手时找到了正在动的图层
 ```
 
-三行缺哪一行，对应的问题在 `docs/HYPEROS3.md` 的「开了没效果怎么定位」表里。
+缺哪一行，对应的问题在 `docs/HYPEROS3.md` 的「开了没效果怎么定位」表里。
 如果第三行后面跟着「这段时间只有 setGeometry 写入」，说明这个固件把过渡写在目标帧上，
 本版不改写那条路径 —— 这是一句诚实的说明，不是失败。
 
@@ -165,9 +187,10 @@ docs/         架构对照（文章每节 → 哪段代码）、HyperOS 3 适配
 ./tools/host_test.sh
 ```
 
-- `HostTest.java`（53 项）：跑真正要发货的那份 Java —— 闭式解、重定目标连续性、幅值单调、
+- `HostTest.java`（65 项）：跑真正要发货的那份 Java —— 闭式解、重定目标连续性、幅值单调、
   滞回对噪声、二次拟合消偏差、有界时钟、1.26% 屏幕宽的拟合残差、打断时位置与速度连续、
-  仲裁优先级、一条完整上滑跑 120 帧。
+  仲裁优先级、一条完整上滑跑 120 帧，以及 1.3.0 补的两组回归：24 行网格不越界、
+  图层空间的变形拟合。
 - `verify_motion.py`（46 项）：用 Python 独立重算文章里的每一个数 —— λ = 13.8629、
   T95 = 216.1 ms、ω = 1.58λ、到达 90/95/99% 为 177/216/302 ms、A² 单调不增、
   39.2 ms 滞后被扣下。
@@ -183,7 +206,8 @@ python3 ksu-hypermotion/tools/sf_patch.py --selftest
 ## 限制
 
 - **变形那一半是实验性的**，只对构建时那份 SurfaceFlinger 有效；OTA 之后必须重打，
-  `post-fs-data.sh` 会在 SHA 失配时自动退回原厂。
+  `post-fs-data.sh` 会在 SHA 失配时自动退回原厂。没打补丁时 `persist.hypermotion.sf` 保持 0，
+  模块一次 `setStretchEffect` 都不会写 —— 窗口以矩形飞行。
 - 加法偏移一次只处理一段活跃的修正；真正的并行需要结构化接管，那还没接入。
 - 接管默认开，意味着接受「认错图层」的风险；不放心就在设置里关掉。
 - 用户拖动到中途重新按住时，偏移在约 80 ms 内收掉，位置可能有一点点滑动。

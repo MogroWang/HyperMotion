@@ -43,6 +43,9 @@ public final class Hooks {
             case SYSTEM_UI:
                 SystemUiHooks.install(this, targets, loader);
                 break;
+            case SYSTEM_SERVER:
+                SystemServerHooks.install(this, loader);
+                break;
             default:
                 break;
         }

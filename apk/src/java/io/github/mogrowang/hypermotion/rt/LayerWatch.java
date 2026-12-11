@@ -1,6 +1,7 @@
 package io.github.mogrowang.hypermotion.rt;
 
 import android.graphics.Matrix;
+import android.view.SurfaceControl;
 
 import io.github.mogrowang.hypermotion.core.MotionSpec;
 import io.github.mogrowang.hypermotion.core.VelocityFit;
@@ -15,13 +16,13 @@ import java.util.Map;
  * 观察并改写 {@code SurfaceControl.Transaction} 对图层的写入。
  *
  * <p>这是整个模块里唯一真正「跨 ROM」的一层：{@code setMatrix} / {@code setPosition} /
- * {@code setAlpha} 是任何启动器都要经过的公共面（虽标 {@code @hide}），不必知道小米把过渡写在
- * 哪个类里。分工：
+ * {@code setAlpha} 是任何启动器、窗口管理器都要经过的公共面（虽标 {@code @hide}），不必知道小米把
+ * 过渡写在哪个类里。分工：
  *
  * <ul>
  *   <li><b>旁路</b>：只记录每个图层每帧写了什么，据此拟合出它在屏幕上的位置、缩放与速度。
  *   <li><b>加法偏移</b>（默认）：松手后把速度差做成衰减的误差项叠上去，位置与速度都连续。
- *   <li><b>接管</b>（可选）：打开应用时终点已知（全屏），直接用弹簧驱动矩阵。
+ *   <li><b>接管</b>（可选）：打开应用时终点已知（全屏），直接用弹簧驱动矩阵，并把变形写进同一个事务。
  * </ul>
  *
  * <h3>两个时间基，别混</h3>
@@ -32,6 +33,11 @@ import java.util.Map;
  * <h3>为什么改写要换副本</h3>
  * {@code setMatrix} 的 {@code Matrix} 与 {@code float[]} 往往是调用方复用的对象。就地改会污染
  * 它们，进而影响同一帧里别人的写入。所以这里一律产出新对象。
+ *
+ * <h3>改写只作用于目标图层</h3>
+ * 1.3.0 之前偏移不看图层号，同一帧里所有写事务的图层都被叠上同一个偏移 —— 真正的窗口只占其中
+ * 一层，其余的（桌面自己的图层、壁纸、通知）被一起推走。现在偏移与接管都记着图层号，
+ * {@link Additive#isFor} / {@link Takeover#isFor} 不匹配就原样放行。
  */
 public final class LayerWatch {
 
@@ -99,7 +105,19 @@ public final class LayerWatch {
         public Matrix matrix;
     }
 
-    private static final Patch NO_PATCH = new Patch();
+    /** 一次写入的目标：哪个图层、哪个 SurfaceControl、哪个事务。复用同一个实例，不每帧分配。 */
+    public static final class Target {
+        public long id;
+        public SurfaceControl sc;
+        public SurfaceControl.Transaction tx;
+
+        public void set(long id, SurfaceControl sc, Object txObject) {
+            this.id = id;
+            this.sc = sc;
+            this.tx = txObject instanceof SurfaceControl.Transaction
+                    ? (SurfaceControl.Transaction) txObject : null;
+        }
+    }
 
     private final Map<Long, Track> tracks = new HashMap<Long, Track>();
     private final List<Long> recycle = new ArrayList<Long>();
@@ -107,14 +125,21 @@ public final class LayerWatch {
     private final Takeover takeover = new Takeover();
     private final Pending pending = new Pending();
     private final Patch patch = new Patch();
+    /** 读矩阵用的复用缓冲：system_server 里这个方法每帧被调很多次，不该每次都分配。 */
+    private final float[] scratch = new float[9];
 
     private Prefs prefs;
     private MotionSpec spec;
     private boolean additiveOn = true;
     private boolean takeoverOn;
+    private boolean genieOn;
+    private float viewportW;
+    private float viewportH;
+    private float cornerPx;
     private long lastReleaseTau;
     private int corrections;
     private int takeovers;
+    private int genieWrites;
     private int writes;
     private int geometryWrites;
     private long lastGeometryReal;
@@ -138,12 +163,29 @@ public final class LayerWatch {
         this.takeoverOn = on;
     }
 
+    /** 变形只在打过补丁的合成器上写；没打补丁时写进去只会被当成过滚动拉伸。 */
+    public void setGenie(boolean on) {
+        this.genieOn = on;
+    }
+
+    /** 图层视口尺寸（打开动画的终点是全屏，所以取显示尺寸）与圆角上限。 */
+    public void setViewport(float w, float h, float cornerPx) {
+        this.viewportW = w;
+        this.viewportH = h;
+        this.cornerPx = cornerPx;
+    }
+
     public Additive offset() {
         return offset;
     }
 
     public Takeover takeover() {
         return takeover;
+    }
+
+    /** 还有活儿在跑（帧驱动靠它决定要不要继续）。 */
+    public boolean busy() {
+        return takeover.active() || offset.active() || pending.valid;
     }
 
     public int corrections() {
@@ -158,6 +200,10 @@ public final class LayerWatch {
     /** setGeometry 的写入次数。这条路径本版只观察、不接管，但它能解释「为什么没效果」。 */
     public int geometryWrites() {
         return geometryWrites;
+    }
+
+    public int genieWrites() {
+        return genieWrites;
     }
 
     /**
@@ -197,25 +243,32 @@ public final class LayerWatch {
     // ---------------------------------------------------------------- 观测
 
     /** 读一个矩阵的 9 个分量。 */
-    private static void values(Matrix m, float[] out) {
+    private void values(Matrix m) {
         if (m != null) {
-            m.getValues(out);
+            m.getValues(scratch);
         }
     }
 
     public void onMatrix(long id, Matrix matrix, float[] float9, long real, long tau) {
         writes++;
         Track t = track(id, real);
-        float[] v = new float[9];
+        float sx;
+        float px;
+        float py;
         if (float9 != null && float9.length >= 9) {
-            System.arraycopy(float9, 0, v, 0, 9);
+            sx = float9[0];
+            px = float9[2];
+            py = float9[5];
         } else {
-            values(matrix, v);
+            values(matrix);
+            sx = scratch[0];
+            px = scratch[2];
+            py = scratch[5];
         }
         t.prevScale = t.scale;
-        t.scale = v[0];
-        t.x = v[2];
-        t.y = v[5];
+        t.scale = sx;
+        t.x = px;
+        t.y = py;
         t.hasWrite = true;
         t.lastWriteReal = real;
         if (t.scale > t.prevScale + 0.002f) {
@@ -271,18 +324,39 @@ public final class LayerWatch {
 
     // ---------------------------------------------------------------- 改写
 
+    /** 写之前：把上一段接管留下的 stretch 效果显式清掉（写进同一个事务）。 */
+    private void clearIfNeeded(Target target) {
+        if (!takeover.needsClear() || target.tx == null || target.sc == null) {
+            return;
+        }
+        if (target.id != takeover.clearLayerId()) {
+            return;
+        }
+        if (Sf.clearStretch(target.tx, target.sc)) {
+            takeover.cleared();
+            HLog.v("已清除图层 #" + target.id + " 上的变形参数");
+        }
+    }
+
     /** 改写 setMatrix 的参数。返回 null 表示不动。 */
-    public Patch patchMatrix(long id, Matrix matrix, float[] float9, long tau) {
+    public Patch patchMatrix(Target target, Matrix matrix, float[] float9, long tau) {
+        long id = target.id;
         Track t = tracks.get(id);
         if (t == null) {
             return null;
         }
+        clearIfNeeded(target);
         // 接管优先：整段矩阵由我们给。
         if (takeover.isFor(id)) {
             takeover.evaluate(tau);
             float s = takeover.scaleValue();
             float x = takeover.txValue();
             float y = takeover.tyValue();
+            if (genieOn && takeover.genieReady() && target.tx != null && target.sc != null) {
+                if (takeover.writeGenie(target.tx, target.sc)) {
+                    genieWrites++;
+                }
+            }
             if (float9 != null && float9.length >= 9) {
                 float[] copy = float9.clone();
                 copy[0] = s;
@@ -294,7 +368,8 @@ public final class LayerWatch {
                 return patch;
             }
             float[] v = new float[9];
-            values(matrix, v);
+            values(matrix);
+            System.arraycopy(scratch, 0, v, 0, 9);
             v[0] = s;
             v[2] = x;
             v[4] = s;
@@ -306,7 +381,7 @@ public final class LayerWatch {
             return patch;
         }
 
-        if (!additiveOn || !offset.active()) {
+        if (!additiveOn || !offset.isFor(id)) {
             return null;
         }
         float dx = offset.dx();
@@ -328,7 +403,8 @@ public final class LayerWatch {
             return patch;
         }
         float[] v = new float[9];
-        values(matrix, v);
+        values(matrix);
+        System.arraycopy(scratch, 0, v, 0, 9);
         v[0] *= sx;
         v[4] *= sy;
         v[2] += dx;
@@ -340,11 +416,13 @@ public final class LayerWatch {
         return patch;
     }
 
-    public float[] patchPosition(float x, float y) {
-        if (takeover.active()) {
+    public float[] patchPosition(Target target, float x, float y) {
+        long id = target.id;
+        clearIfNeeded(target);
+        if (takeover.isFor(id)) {
             return new float[]{takeover.txValue(), takeover.tyValue()};
         }
-        if (!additiveOn || !offset.active()) {
+        if (!additiveOn || !offset.isFor(id)) {
             return null;
         }
         float dx = offset.dx();
@@ -355,8 +433,10 @@ public final class LayerWatch {
         return new float[]{x + dx, y + dy};
     }
 
-    public float patchAlpha(float a) {
-        if (!additiveOn || !offset.active()) {
+    public float patchAlpha(Target target, float a) {
+        long id = target.id;
+        clearIfNeeded(target);
+        if (!additiveOn || !offset.isFor(id)) {
             return a;
         }
         float v = a * offset.alphaMul();
@@ -405,10 +485,21 @@ public final class LayerWatch {
 
         // 接管：打开应用时缩放朝 1 变化、终点已知（全屏）。
         if (takeoverOn && vs > 0.02 && hot.scale < 0.995f) {
-            takeover.begin(hot.id, hot.scale, hot.x, hot.y, vs, vx, vy, tau, spec);
-            takeovers++;
+            beginTakeover(hot.id, hot.scale, hot.x, hot.y, vs, vx, vy, tau);
             pending.valid = false;
         }
+    }
+
+    private void beginTakeover(long id, float s, float x, float y, double vs, double vx, double vy,
+                               long tau) {
+        if (spec == null) {
+            return;
+        }
+        float gain = prefs != null ? prefs.velocityGain() : 1f;
+        float speed = prefs != null ? prefs.speed() : 1f;
+        takeover.begin(id, s, x, y, vs * gain, vx * gain, vy * gain, tau, spec,
+                genieOn, viewportW, viewportH, cornerPx, speed);
+        takeovers++;
     }
 
     /**
@@ -450,8 +541,7 @@ public final class LayerWatch {
         if (vs <= 0.05) {
             return;
         }
-        takeover.begin(t.id, t.scale, t.x, t.y, vs, t.vx(), t.vy(), tau, spec);
-        takeovers++;
+        beginTakeover(t.id, t.scale, t.x, t.y, vs, t.vx(), t.vy(), tau);
         t.upStreak = 0;
         HLog.i("检测到打开过渡，开始接管（点图标也会走到这里）");
     }
@@ -504,12 +594,13 @@ public final class LayerWatch {
             HLog.v("Δv 可以忽略（系统的曲线本来就跟手），不介入");
             return;
         }
-        float response = prefs != null ? prefs.extraResponse() : 0.28f;
+        float response = prefs != null ? prefs.effectiveExtraResponse() : 0.28f;
+        float gain = prefs != null ? prefs.velocityGain() : 1f;
         offset.tag("layer=" + id);
-        offset.begin(tau, dvx, dvy, dvs, dvs, 0.0, response);
+        offset.begin(tau, id, dvx * gain, dvy * gain, dvs * gain, dvs * gain, 0.0, response);
         corrections++;
-        HLog.v(String.format("起跳 Δv=(%.0f, %.0f) px/s, Δs=%.3f/s, response=%.0f ms",
-                dvx, dvy, dvs, response * 1000));
+        HLog.v(String.format("起跳 layer=%d Δv=(%.0f, %.0f) px/s, Δs=%.3f/s, response=%.0f ms",
+                id, dvx, dvy, dvs, response * 1000));
     }
 
     /**
@@ -519,14 +610,8 @@ public final class LayerWatch {
     private Track hottest(long real) {
         Track best = null;
         int bestWrites = 0;
-        recycle.clear();
-        for (Iterator<Map.Entry<Long, Track>> it = tracks.entrySet().iterator(); it.hasNext(); ) {
-            Map.Entry<Long, Track> e = it.next();
-            Track t = e.getValue();
-            if (real - t.lastWriteReal > 400_000_000L) {
-                recycle.add(e.getKey());
-                continue;
-            }
+        recycleStale(real);
+        for (Track t : tracks.values()) {
             // 只有「刚刚写过」的才算：之前的 bug 是这个字段从没被赋值，
             // 于是所有图层都被判为过期，松手时永远找不到目标。
             if (real - t.lastWriteReal > 60_000_000L) {
@@ -542,10 +627,26 @@ public final class LayerWatch {
                 best = t;
             }
         }
+        return bestWrites >= 2 ? best : null;
+    }
+
+    /**
+     * 回收不再写入的图层。
+     *
+     * <p>1.3.0 之前只在 {@link #hottest} 里回收，而它只在松手时跑 —— 注入 system_server 之后
+     * 这个表会随着系统里图层的生灭一直涨。挪到每帧做。
+     */
+    private void recycleStale(long real) {
+        recycle.clear();
+        for (Iterator<Map.Entry<Long, Track>> it = tracks.entrySet().iterator(); it.hasNext(); ) {
+            Map.Entry<Long, Track> e = it.next();
+            if (real - e.getValue().lastWriteReal > 400_000_000L) {
+                recycle.add(e.getKey());
+            }
+        }
         for (int i = 0; i < recycle.size(); i++) {
             tracks.remove(recycle.get(i));
         }
-        return bestWrites >= 2 ? best : null;
     }
 
     /** 又按住屏幕：系统重新接管，偏移快速让出，接管立刻结束。 */
@@ -579,6 +680,7 @@ public final class LayerWatch {
                 offset.end();
             }
         }
+        recycleStale(real);
         for (Track t : tracks.values()) {
             t.writesInFrame = 0;
         }
@@ -593,6 +695,7 @@ public final class LayerWatch {
                 .append("（无目标 ").append(skips).append("）")
                 .append("｜修正 ").append(corrections)
                 .append("｜接管 ").append(takeovers)
+                .append("（变形帧 ").append(genieWrites).append("）")
                 .append("｜Δv ").append(String.format("%.0f", lastDeltaV)).append(" px/s")
                 .append("｜图层 ").append(tracks.size());
         if (offset.active()) {
@@ -604,6 +707,9 @@ public final class LayerWatch {
         if (takeover.active()) {
             b.append("｜接管中 s=").append(String.format("%.3f", takeover.scaleValue()))
                     .append("（").append(takeover.elapsedMs()).append(" ms）");
+        }
+        if (takeover.needsClear()) {
+            b.append("｜待清除变形 #").append(takeover.clearLayerId());
         }
         return b.toString();
     }

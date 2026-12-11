@@ -42,7 +42,8 @@
 
 改完必跑这两条。`apk/build.sh` 里有防御：libxposed API 只在编译期存在，一旦被编进 APK 直接失败；
 `META-INF/xposed/` 三件元数据缺任何一个也失败 —— 那两件事都会让模块「装上了但完全不加载」，
-而且没有任何报错。
+而且没有任何报错。调试签名还钉了证书指纹（`DEBUG_CERT_SHA256`），换密钥却不改那一行也会失败 ——
+那正是「签名不固定 → 装不上、只能卸载重装」的守门人。
 
 **只用 API 102。** 入口在 `Module extends XposedModule`，元数据在
 `apk/src/resources/META-INF/xposed/`。不要加 `assets/xposed_init` —— 那是 legacy 入口，
@@ -60,16 +61,28 @@
 - 不引第三方依赖。没有 AndroidX、没有 Kotlin、没有 Gradle —— 这是刻意的：模块的依赖只有
   `android.jar`，多一层构建系统就多一处「在我机器上能编译」。
 
-## 四·五、两个已经踩过的坑
+## 四·五、已经踩过的坑
 
 - **自定义 View 上 `setClickable(true)` 不等于有反应。** 它会吃掉触摸，`performClick()` 什么
   也不做。`M3.Pill` 就这么「不灵敏」过一版：只有点文字区域能触发整行的监听器。
 - **`WindowMotion.start()` 只摆弹簧，不更新网格缓存。** 不在之后立刻 `evaluate()` 一次，
   第一帧会拿全 0 的 `ws/cs/ys` 去建渐变色标（零宽的行）—— 看上去像崩溃或无内容。
+- **`WindowMotion` 的网格数组长度必须跟着 `rows` 走。** 1.3.0 之前 `ys/ws/cs` 写死成
+  `new double[Genie.ROWS]`（9），而演示页用 24 行 —— 一 `evaluate` 就
+  `ArrayIndexOutOfBoundsException`，点「运动演示」当场闪退。宿主机测试只覆盖 9 行，
+  所以从没抓到。现在按行数分配，`ensureGeometry` 在 `start/update/copyFrom` 里都兜一遍，
+  测试里有一组 24 行的回归用例。**新增按行数变化的缓冲时，照这个规矩来。**
+- **apksigner 的 `--key` 只吃 DER 的 PKCS#8。** 喂 PEM 会报
+  `Not an RSA, EC, or DSA private key` —— 它按 DER 解头几个字节取算法 OID，
+  `-----BEGIN` 那行让它读不出来。所以调试私钥是 `apk/keys/debug-key.pk8`，
+  `.pem` 只是给人看的副本，`build.sh` 会核对两者是同一把钥匙。
 
 ## 五、别做的事
 
 - 不要为了让代码「看起来完整」而实现一个空壳功能然后声称它能用。
 - 不要在没有真机证据的情况下把「实验性」改成「已验证」。
-- 不要提交 `signing/`、`out/`、以及任何抓下来的固件 binary。
+- 不要提交 `signing/` 下的密钥材料、`out/`、以及任何抓下来的固件 binary。
+  **唯一的例外是 `apk/keys/`**：调试密钥对是故意跟着仓库走的，签名固定才能覆盖安装，
+  理由和换钥匙的手续写在 `signing/README.md`。发布密钥（`release.jks`）仍然绝不上传。
 - 不要碰 `personal_files_safety` 那类目录（Desktop / Downloads 等）；这个项目只需要仓库内的路径。
+

@@ -9,6 +9,10 @@ LOG=$DATA/log
 mkdir -p "$DATA"
 echo "--- $(date) post-fs-data ---" >> "$LOG"
 
+# HyperMotion.apk 靠这个属性判断「合成器确实打过补丁」。先置 0，只有真的挂载成功才置 1 ——
+# 在原厂合成器上写 setStretchEffect 只会被当成过滚动拉伸，形状会走样，不如不写。
+setprop persist.hypermotion.sf 0
+
 [ -f "$DATA/disable" ] && { echo "disabled" >> "$LOG"; exit 0; }
 
 if [ -f "$DATA/pending" ]; then
@@ -43,4 +47,5 @@ fi
 chcon u:object_r:surfaceflinger_exec:s0 "$SF" 2>/dev/null
 
 touch "$DATA/pending"
+setprop persist.hypermotion.sf 1
 echo "已挂载补丁版 SurfaceFlinger" >> "$LOG"

@@ -9,6 +9,10 @@ import android.content.SharedPreferences;
  * <p>注入进程里读的是框架托管的远程设置（API 102 的 {@code getRemotePreferences(group)}），
  * 设置界面写的是自己进程里的同名 group —— 框架保证两边是同一份。不再需要把 prefs 文件改成
  * 世界可读那种老办法。
+ *
+ * <p>分两层：<b>基础</b>（风格预设、整体速度、跟手强度、变形开关）给不想理解弹簧参数的人；
+ * <b>高级</b>（四根 response、停顿阈值、接管与偏移的开关）给要对着文章调的人。预设写的就是那四根
+ * response，所以两层不会各说各话 —— 动过高级滑块，预设自动变成「自定义」。
  */
 public final class Prefs {
 
@@ -22,6 +26,7 @@ public final class Prefs {
     public static final String K_TAKEOVER = "takeover";
     public static final String K_GENIE = "genie";
     public static final String K_HYSTERESIS = "hysteresis";
+    public static final String K_SYSTEM_SERVER = "system_server";
     public static final String K_POS_RESPONSE = "pos_response";
     public static final String K_SCALE_RESPONSE = "scale_response";
     public static final String K_LAYOUT_RESPONSE = "layout_response";
@@ -29,6 +34,27 @@ public final class Prefs {
     public static final String K_PAUSE_THETA = "pause_theta";
     public static final String K_PAUSE_DELTA = "pause_delta";
     public static final String K_VERBOSE = "verbose";
+    // ---- 1.3.0 新增：基础设置
+    public static final String K_PRESET = "preset";
+    public static final String K_SPEED = "speed";
+    public static final String K_VELOCITY_GAIN = "velocity_gain";
+
+    // ---- 风格预设。数值是四根 response（秒）：位置、尺寸、布局、修正。
+    //      response 越小越快；标准档就是文章与逐帧测量给出的默认值。
+    public static final int PRESET_STANDARD = 0;
+    public static final int PRESET_SNAPPY = 1;
+    public static final int PRESET_SOFT = 2;
+    public static final int PRESET_QUICK = 3;
+    public static final int PRESET_CUSTOM = 4;
+
+    public static final String[] PRESET_NAMES = {"标准", "跟手", "柔和", "轻快", "自定义"};
+
+    public static final float[][] PRESET_RESPONSES = {
+            {0.35f, 0.35f, 0.42f, 0.28f},
+            {0.28f, 0.28f, 0.34f, 0.22f},
+            {0.48f, 0.48f, 0.56f, 0.36f},
+            {0.22f, 0.22f, 0.28f, 0.18f},
+    };
 
     private final SharedPreferences sp;
 
@@ -58,7 +84,16 @@ public final class Prefs {
         return sp == null ? def : sp.getFloat(key, def);
     }
 
-    /** 总开关。默认开：装上去就有效果是「可用」的前提；不满意的人可以一键关掉。 */
+    private int integer(String key, int def) {
+        return sp == null ? def : sp.getInt(key, def);
+    }
+
+    /**
+     * 总开关。默认开：装上去就有效果是「可用」的前提；不满意的人可以一键关掉。
+     *
+     * <p>1.3.0 之前这个键被写进设置却<b>没有任何一处读它</b> —— 关掉总开关，注入进程照旧改写。
+     * 现在 {@link MotionRuntime} 起来时先看它。
+     */
     public boolean enabled() {
         return bool(K_ENABLED, true);
     }
@@ -90,6 +125,32 @@ public final class Prefs {
         return bool(K_VERBOSE, false);
     }
 
+    /**
+     * 是否注入 system_server。
+     *
+     * <p>窗口过渡的矩阵是窗口管理器在 system_server 里写的 —— 作用域里没有 {@code system}，
+     * 模块就永远看不到那段写入，这正是「开了没效果」最常见的原因。默认开；万一某个固件上
+     * 它出问题，关掉这一项即可退回只在桌面与 SystemUI 里观察。
+     */
+    public boolean systemServer() {
+        return bool(K_SYSTEM_SERVER, true);
+    }
+
+    public int preset() {
+        int p = integer(K_PRESET, PRESET_STANDARD);
+        return p < 0 || p > PRESET_CUSTOM ? PRESET_STANDARD : p;
+    }
+
+    /** 整体速度倍率：> 1 更快。作用在所有 response 上。 */
+    public float speed() {
+        return clamp(flt(K_SPEED, 1f), 0.5f, 2f);
+    }
+
+    /** 跟手强度：交给弹簧的初速度占「窗口在屏幕上的速度」的比例。 */
+    public float velocityGain() {
+        return clamp(flt(K_VELOCITY_GAIN, 1f), 0f, 1.5f);
+    }
+
     public float posResponse() {
         return flt(K_POS_RESPONSE, 0.35f);
     }
@@ -107,6 +168,23 @@ public final class Prefs {
         return flt(K_EXTRA_RESPONSE, 0.28f);
     }
 
+    /** 已经除过速度倍率的 response —— 注入路径只用这一组。 */
+    public float effectivePosResponse() {
+        return clamp(posResponse() / speed(), 0.08f, 1.2f);
+    }
+
+    public float effectiveScaleResponse() {
+        return clamp(scaleResponse() / speed(), 0.08f, 1.2f);
+    }
+
+    public float effectiveLayoutResponse() {
+        return clamp(layoutResponse() / speed(), 0.08f, 1.4f);
+    }
+
+    public float effectiveExtraResponse() {
+        return clamp(extraResponse() / speed(), 0.06f, 1.0f);
+    }
+
     public float pauseTheta() {
         return flt(K_PAUSE_THETA, 240f);
     }
@@ -115,11 +193,35 @@ public final class Prefs {
         return flt(K_PAUSE_DELTA, 60f);
     }
 
+    private static float clamp(float v, float lo, float hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
     public static void putBool(SharedPreferences sp, String key, boolean v) {
         sp.edit().putBoolean(key, v).apply();
     }
 
     public static void putFloat(SharedPreferences sp, String key, float v) {
         sp.edit().putFloat(key, v).apply();
+    }
+
+    public static void putInt(SharedPreferences sp, String key, int v) {
+        sp.edit().putInt(key, v).apply();
+    }
+
+    /** 选一个预设：把四根 response 写成该预设的值。 */
+    public static void applyPreset(SharedPreferences sp, int preset) {
+        if (preset < 0 || preset >= PRESET_RESPONSES.length) {
+            putInt(sp, K_PRESET, PRESET_CUSTOM);
+            return;
+        }
+        float[] r = PRESET_RESPONSES[preset];
+        sp.edit()
+                .putInt(K_PRESET, preset)
+                .putFloat(K_POS_RESPONSE, r[0])
+                .putFloat(K_SCALE_RESPONSE, r[1])
+                .putFloat(K_LAYOUT_RESPONSE, r[2])
+                .putFloat(K_EXTRA_RESPONSE, r[3])
+                .apply();
     }
 }

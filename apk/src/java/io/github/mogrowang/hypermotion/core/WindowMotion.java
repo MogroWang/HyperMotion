@@ -164,9 +164,14 @@ public final class WindowMotion {
     /** 最近一次 start / launch 用到的弹簧参数，follow 时沿用。 */
     private Params params;
 
-    private final double[] ys = new double[Genie.ROWS];
-    private final double[] ws = new double[Genie.ROWS];
-    private final double[] cs = new double[Genie.ROWS];
+    /**
+     * 最近一次 evaluate 的逐行几何。长度必须等于 {@link #rowCount}：网格行数可变（模型 9、
+     * 演示 24），这里曾按 {@link Genie#ROWS} 定长，于是 24 行的演示在第一次 evaluate 就越界 ——
+     * 「打开运动演示立刻闪退」就是这一处。
+     */
+    private double[] ys = new double[Genie.ROWS];
+    private double[] ws = new double[Genie.ROWS];
+    private double[] cs = new double[Genie.ROWS];
     private final Genie.Fit fitResult = new Genie.Fit();
     private final float[] shapeOut = new float[4];
     /** 这一实例的网格行数。 */
@@ -187,10 +192,13 @@ public final class WindowMotion {
         for (int i = 0; i < this.rowCount; i++) {
             rows[i] = new Row(1.0, 1.0);
         }
+        ys = new double[this.rowCount];
+        ws = new double[this.rowCount];
+        cs = new double[this.rowCount];
     }
 
     public int rows() {
-        return rowCount;
+        return rows.length;
     }
 
     public int version() {
@@ -230,6 +238,7 @@ public final class WindowMotion {
         genieG = g;
         mid = new Row(1.0, 1.0);
         rows = new Row[rowCount];
+        ensureGeometry(rowCount);
         for (int i = 0; i < rowCount; i++) {
             double f = Genie.factor(g, i / (rowCount - 1.0), opening);
             rows[i] = new Row(f, opening ? f : 1.0);
@@ -326,6 +335,7 @@ public final class WindowMotion {
     }
 
     private void update() {
+        ensureGeometry(rows.length);
         double halfW = mid.w.value() / 2.0;
         double halfH = mid.height() / 2.0;
         double cx = mid.cx.value();
@@ -402,9 +412,10 @@ public final class WindowMotion {
     /**
      * 逐行的几何，供「显示每一条」这类诊断视图把网格画出来。
      * {@code out} 长度至少 3·{@link #rows()}，依次填 cx、width、y（该行的位置）。
+     * 画布给短了只画前几行，不越界 —— 诊断视图不该把演示页带崩。
      */
     public void rowGeometry(float[] out) {
-        int n = rows.length;
+        int n = Math.min(rows.length, out.length / 3);
         for (int i = 0; i < n; i++) {
             out[i * 3] = (float) cs[i];
             out[i * 3 + 1] = (float) ws[i];
@@ -505,6 +516,11 @@ public final class WindowMotion {
         for (int i = 0; i < o.rows.length; i++) {
             rows[i] = o.rows[i].copy();
         }
+        // 几何缓存跟着行数走，否则行数不同的副本一 evaluate 就越界。
+        ensureGeometry(o.rows.length);
+        System.arraycopy(o.ys, 0, ys, 0, o.ys.length);
+        System.arraycopy(o.ws, 0, ws, 0, o.ws.length);
+        System.arraycopy(o.cs, 0, cs, 0, o.cs.length);
         rect.set(o.rect);
         window.set(o.window);
         tCx = o.tCx;
@@ -517,5 +533,14 @@ public final class WindowMotion {
         genieG = o.genieG;
         sizeFactor = o.sizeFactor;
         params = o.params;
+    }
+
+    /** 逐行几何缓存的长度必须等于网格行数 —— 不等就重建，否则 {@link #update()} 会越界。 */
+    private void ensureGeometry(int n) {
+        if (ys.length != n) {
+            ys = new double[n];
+            ws = new double[n];
+            cs = new double[n];
+        }
     }
 }

@@ -6,7 +6,8 @@
 #   release —— 只在打 tag 时跑，把 APK 挂到 Release 上
 #
 # 发布签名用仓库 secrets：KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS。
-# 没有这几项时退回自动生成的调试签名 —— 能装，但不要用它发布。
+# 没有这几项时用 apk/keys/ 里那把跟着仓库走的调试密钥 —— 签名固定，能直接覆盖安装，
+# 但私钥是公开的，不要用它发布。
 
 name: build
 
@@ -43,7 +44,7 @@ jobs:
           python-version: '3.12'
 
       # 这两步都不需要 Android SDK：core 是纯 Java，补丁工具是纯 Python。
-      - name: Java 断言（53 项）
+      - name: Java 断言（65 项）
         run: ./tools/host_test.sh --java
 
       - name: Python 参考实现（46 项）

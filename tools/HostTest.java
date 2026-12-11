@@ -302,6 +302,84 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         c.degrade("测试降级");
         check("降级后不再推进", c.isDegraded() && !c.frame(now2 + 8_333_333L));
 
+        System.out.println("\n13. 演示用的 24 行网格（曾在这里越界闪退）");
+        // 1.2.x 的演示页用 24 行，而逐行几何缓存按 Genie.ROWS(9) 定长：第一次 evaluate
+        // 就 ArrayIndexOutOfBounds，表现出来就是「点开运动演示立刻闪退」。主机断言只跑 9 行，
+        // 所以一直没抓到 —— 这一组专门锁住它。
+        WindowMotion demo = new WindowMotion(24);
+        check("网格行数是 24", demo.rows() == 24);
+        demo.start(from, to, 0, -2200, 0, 0L, spec.windowParams(), 1.0, false, spec);
+        boolean threw = false;
+        try {
+            for (int i = 1; i <= 60; i++) {
+                demo.evaluate(i * 8_333_333L, spec);
+            }
+        } catch (Throwable boom) {
+            threw = true;
+            System.out.println("       " + boom);
+        }
+        check("24 行 evaluate 不抛异常", !threw);
+        float[] geo = new float[24 * 3];
+        demo.rowGeometry(geo);
+        boolean finite = true;
+        for (float v : geo) {
+            finite &= !Float.isNaN(v) && !Float.isInfinite(v);
+        }
+        check("逐行几何全部有限", finite);
+        check("行宽落在窗口宽度量级内", geo[1] > 0 && geo[1] <= from.width() + 1f,
+                String.format("row0 width=%.1f", geo[1]));
+        // 画布给短了只画前几行，不越界
+        float[] small = new float[3 * 4];
+        demo.rowGeometry(small);
+        check("rowGeometry 不会写越界", small.length == 12);
+        WindowMotion copied = demo.copy();
+        copied.evaluate(600_000_000L, spec);
+        check("副本按同样的行数工作", copied.rows() == 24);
+
+        System.out.println("\n14. 变形形状换算到图层坐标系（着色器画在视口里）");
+        // 注入路径拿到的逐行几何是屏幕空间的，而着色器的 rect 是图层视口：必须按当前矩阵反变换。
+        double vw = 1080.0;
+        Rect fullScreen = new Rect(0, 0, 1080, 2340);
+        Rect icon = new Rect(440, 1800, 640, 2000);
+        double[] nw = new double[Genie.ROWS];
+        double[] nc = new double[Genie.ROWS];
+        float[] rows9 = new float[Genie.ROWS * 3];
+        Genie.Fit lf = new Genie.Fit();
+
+        WindowMotion flat = new WindowMotion(Genie.ROWS);
+        flat.start(icon, fullScreen, 0, 0, 0, 0L, spec.windowParams(), 0.0, true, spec);
+        flat.evaluate(80_000_000L, spec);
+        flat.rowGeometry(rows9);
+        double sFlat = flat.window.width() / vw;
+        double txFlat = flat.window.centerX() - sFlat * vw / 2.0;
+        Genie.fitLayerSpace(rows9, Genie.ROWS, sFlat, txFlat, vw, nw, nc, lf);
+        check("无变形时两行宽度都是 1", Math.abs(lf.topWidth - 1.0) < 1e-6
+                        && Math.abs(lf.bottomWidth - 1.0) < 1e-6,
+                String.format("top=%.4f bottom=%.4f", lf.topWidth, lf.bottomWidth));
+        check("无变形时两行中心偏移都是 0", Math.abs(lf.topCenter) < 1e-6
+                        && Math.abs(lf.bottomCenter) < 1e-6,
+                String.format("cTop=%.5f cBottom=%.5f", lf.topCenter, lf.bottomCenter));
+
+        WindowMotion funnel = new WindowMotion(Genie.ROWS);
+        funnel.start(icon, fullScreen, 0, 0, 0, 0L, spec.windowParams(), 1.0, true, spec);
+        funnel.evaluate(80_000_000L, spec);
+        funnel.rowGeometry(rows9);
+        double sFun = funnel.window.width() / vw;
+        double txFun = funnel.window.centerX() - sFun * vw / 2.0;
+        Genie.fitLayerSpace(rows9, Genie.ROWS, sFun, txFun, vw, nw, nc, lf);
+        check("有变形时选中了混合函数", lf.blend != 0, "blend=" + lf.blend);
+        // 逐行是完整窗口：领先的那一行在图层坐标里可以比视口还宽（它已经长满），
+        // 注入路径写进着色器前会把它钳到 1 —— 这里只要求几何不退化。
+        check("形状几何不退化", lf.topWidth > 0 && lf.topWidth < 2
+                        && lf.bottomWidth > 0 && lf.bottomWidth < 2
+                        && Math.abs(lf.topCenter) < 1 && Math.abs(lf.bottomCenter) < 1,
+                String.format("w=%.3f/%.3f c=%.3f/%.3f", lf.topWidth, lf.bottomWidth,
+                        lf.topCenter, lf.bottomCenter));
+        check("两行不一样宽（确实在变形）", Math.abs(lf.topWidth - lf.bottomWidth) > 1e-4,
+                String.format("Δw=%.4f", Math.abs(lf.topWidth - lf.bottomWidth)));
+        Genie.fitLayerSpace(rows9, Genie.ROWS, 0.0, txFun, vw, nw, nc, lf);
+        check("缩放为 0 时不产出形状", lf.blend == 0);
+
         System.out.println();
         if (fail == 0) {
             System.out.println("全部 " + pass + " 项通过");

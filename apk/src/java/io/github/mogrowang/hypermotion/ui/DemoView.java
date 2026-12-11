@@ -21,6 +21,7 @@ import io.github.mogrowang.hypermotion.core.MotionSpec;
 import io.github.mogrowang.hypermotion.core.Rect;
 import io.github.mogrowang.hypermotion.core.VelocityFit;
 import io.github.mogrowang.hypermotion.core.WindowMotion;
+import io.github.mogrowang.hypermotion.rt.HLog;
 
 /**
  * 演示的场景与绘制。
@@ -154,6 +155,9 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
     private final M3 m;
     private float lastFingerY = -1;
     private long lastFingerTau;
+    /** 运行期出错时的说明；非 null 时循环已停，原因画在屏幕上。 */
+    private String failure;
+    private boolean scheduled;
 
     DemoView(Context c, M3 m) {
         super(c);
@@ -192,11 +196,13 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
     // ---------------------------------------------------------------- 对外
 
     void play(int index) {
+        boolean wasBroken = failure != null;
         sceneIndex = index;
         scene = build(index);
         tSim = 0;
         keyIndex = 0;
         cur = null;
+        failure = null;
         wins.clear();
         for (int i = 0; i < 3; i++) {
             wins.add(new Win());
@@ -217,6 +223,10 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         facts.reset();
         lastFrameNanos = 0;
         invalidate();
+        if (wasBroken) {
+            // 上一次出错把循环停了；换一个情境就重新跑起来。
+            start();
+        }
     }
 
     void toggleSlow() {
@@ -257,27 +267,51 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
 
     void start() {
         running = true;
-        Choreographer.getInstance().postFrameCallback(this);
+        if (!scheduled) {
+            scheduled = true;
+            Choreographer.getInstance().postFrameCallback(this);
+        }
     }
 
     void stop() {
         running = false;
-        Choreographer.getInstance().removeFrameCallback(this);
+        if (scheduled) {
+            scheduled = false;
+            Choreographer.getInstance().removeFrameCallback(this);
+        }
     }
 
     // ---------------------------------------------------------------- 帧
 
     @Override
     public void doFrame(long frameTimeNanos) {
+        scheduled = false;
         if (!running) {
             return;
         }
         float dt = lastFrameNanos == 0 ? 1f / 120f
                 : Math.min(0.05f, (frameTimeNanos - lastFrameNanos) / 1e9f);
         lastFrameNanos = frameTimeNanos;
-        step(dt * (slow ? 0.25f : 1f));
+        // 演示页是诊断工具：它自己崩掉就什么都查不了了。异常一律留在画面上，不让它冒到
+        // Choreographer 回调之外（那里没人接，直接闪退）。
+        try {
+            step(dt * (slow ? 0.25f : 1f));
+        } catch (Throwable t) {
+            fail(t);
+        }
         invalidate();
-        Choreographer.getInstance().postFrameCallback(this);
+        if (failure == null && running) {
+            scheduled = true;
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    }
+
+    /** 出错：停下循环，把原因留在屏幕上。 */
+    private void fail(Throwable t) {
+        failure = t.getClass().getSimpleName() + ": " + t.getMessage();
+        running = false;
+        android.util.Log.e("HyperMotion", "演示页运行期异常", t);
+        HLog.e("演示页运行期异常", t);
     }
 
     private void step(float dt) {
@@ -636,6 +670,19 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         if (full.isEmpty()) {
             layoutScene();
         }
+        try {
+            drawScene(c, w, h);
+        } catch (Throwable t) {
+            // 画的时候出错同样不能闪退：把原因写上去，这一帧之后由 fail() 停掉循环。
+            fail(t);
+            c.drawColor(0xFF131317);
+            txt.setColor(0xFFFF8A8A);
+            txt.setTextSize(m.dpf(13));
+            c.drawText("演示页绘制失败：" + failure, m.dpf(16), m.dpf(40), txt);
+        }
+    }
+
+    private void drawScene(Canvas c, int w, int h) {
         float scale = (float) displayScale;
         float blur = (float) blurCh.value();
 
@@ -745,6 +792,10 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             if (halfW < 0.5f || y1 - y0 < 0.5f) {
                 continue;
             }
+            // 退化几何（NaN / 无穷）不能交给 LinearGradient：它要么抛，要么画出一帧垃圾。
+            if (!finite(cx - halfW, y0, cx + halfW, y1)) {
+                continue;
+            }
             fill.setShader(new LinearGradient(cx - halfW, y0, cx + halfW, y1,
                     0xFFF4F7FF, 0xFFDDE4F3, Shader.TileMode.CLAMP));
             fill.setAlpha(250);
@@ -771,6 +822,15 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         tmp.set(motion.window.left, motion.window.top, motion.window.right,
                 motion.window.bottom);
         c.drawRoundRect(tmp, m.dpf(6), m.dpf(6), stroke);
+    }
+
+    private static boolean finite(float... v) {
+        for (float x : v) {
+            if (Float.isNaN(x) || Float.isInfinite(x)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void drawHud(Canvas c) {
@@ -813,6 +873,13 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         float x0 = getWidth() - pad - m.dpf(16);
         dot(c, x0 - m.dpf(28), top + m.dpf(18), prevRaw, 0xFFFF6B6B);
         dot(c, x0 - m.dpf(14), top + m.dpf(18), prevHys, 0xFF7BE495);
+
+        if (failure != null) {
+            txt.setColor(0xFFFF8A8A);
+            txt.setTextSize(m.dpf(11));
+            c.drawText("运行期异常（点任意情境重试）：" + failure,
+                    pad + m.dpf(14), top + h + m.dpf(18), txt);
+        }
     }
 
     private void dot(Canvas c, float x, float y, boolean on, int color) {

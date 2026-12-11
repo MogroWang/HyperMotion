@@ -11,6 +11,13 @@ signing/*
 *.keystore
 signing/password
 
+# …唯一的例外是 apk/keys/ 里的调试密钥对：它是故意跟着仓库走的。
+# 签名固定才能覆盖安装，见 signing/README.md。发布密钥（release.jks）仍然绝不上传。
+!apk/keys/
+!apk/keys/debug-key.pk8
+!apk/keys/debug-key.pem
+!apk/keys/debug-cert.pem
+
 # 系统镜像与抓包（体积大、且是别人固件的东西）
 *.bin
 surfaceflinger

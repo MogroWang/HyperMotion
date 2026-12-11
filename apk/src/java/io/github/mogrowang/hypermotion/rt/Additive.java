@@ -33,20 +33,43 @@ public final class Additive {
     private boolean active;
     private long startNanos;
     private long lastNanos;
+    private long layerId;
     private String tag = "";
 
     /** 起跳：偏移从 0 出发，带着 Δv（px/s，或 1/s 的缩放变化率）。 */
     public void begin(long timeNanos, double dvx, double dvy, double dScaleX, double dScaleY,
                       double dAlpha, float response) {
+        begin(timeNanos, 0L, dvx, dvy, dScaleX, dScaleY, dAlpha, response);
+    }
+
+    /**
+     * 起跳，并记下这段偏移属于哪个图层。
+     *
+     * <p>图层号是必须的：1.3.0 之前改写不看图层，同一帧里<b>所有</b>写 setMatrix / setPosition /
+     * setAlpha 的图层都被叠上了同一个偏移。真正的窗口只占其中一层，其余的（桌面自己的图层、
+     * 通知、壁纸）被一起推走 —— 画面上看不出「跟手」，只看到别的东西在抖。
+     */
+    public void begin(long timeNanos, long layerId, double dvx, double dvy, double dScaleX,
+                      double dScaleY, double dAlpha, float response) {
         active = true;
         startNanos = timeNanos;
         lastNanos = timeNanos;
+        this.layerId = layerId;
         // 目标恒为 0：偏移只是一个误差项，衰减掉就完。
         posX.start(0.0, dvx, 0.0, timeNanos, response, 1.0);
         posY.start(0.0, dvy, 0.0, timeNanos, response, 1.0);
         scaleX.start(0.0, dScaleX, 0.0, timeNanos, response, 1.0);
         scaleY.start(0.0, dScaleY, 0.0, timeNanos, response, 1.0);
         alpha.start(0.0, dAlpha, 0.0, timeNanos, response, 1.0);
+    }
+
+    /** 这段偏移属于哪个图层；0 表示未指定（不限制）。 */
+    public long layerId() {
+        return layerId;
+    }
+
+    public boolean isFor(long id) {
+        return active && (layerId == 0L || id == layerId);
     }
 
     public boolean active() {

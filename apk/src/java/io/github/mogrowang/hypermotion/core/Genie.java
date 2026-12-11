@@ -116,8 +116,17 @@ public final class Genie {
      * @param out 复用的结果对象，避免每帧分配
      */
     public static Fit fit(double[] widths, double[] centers, Fit out) {
+        return fit(widths, centers, Math.min(widths.length, centers.length), out);
+    }
+
+    /**
+     * 同上，但只取前 {@code n} 行（缓冲比行数长时用）。
+     */
+    public static Fit fit(double[] widths, double[] centers, int n, Fit out) {
         out.reset();
-        int n = widths.length;
+        if (n < 2) {
+            return out;
+        }
         double bestOther = Double.MAX_VALUE;
         for (int s = 0; s < 2; s++) {
             int sign = s == 0 ? 1 : -1;
@@ -167,5 +176,35 @@ public final class Genie {
             }
         }
         return out;
+    }
+
+    /**
+     * 把<b>屏幕空间</b>的逐行几何换算到图层自己的坐标系，再拟合到着色器放得下的两行。
+     *
+     * <p>着色器画在图层的视口里（{@code rect = 0, 0, viewportW, viewportH}），而逐行几何是在
+     * 屏幕上量的（窗口在飞行途中，矩阵把它缩放平移到别处）。所以先按当前矩阵反变换：
+     * {@code layer = (screen − t) / s}，再以视口宽度归一化。
+     *
+     * @param rowGeometry {@link WindowMotion#rowGeometry} 的输出：每行 cx、width、y（屏幕 px）
+     * @param rows        行数
+     * @param scale       当前矩阵的缩放
+     * @param tx          当前矩阵的 x 平移（px）
+     * @param viewportW   图层视口宽度（px）
+     * @param normW       复用的输出缓冲，长度 ≥ rows：每行宽度（以视口宽为单位）
+     * @param normC       复用的输出缓冲，长度 ≥ rows：每行中心偏移（以视口宽为单位）
+     */
+    public static Fit fitLayerSpace(float[] rowGeometry, int rows, double scale, double tx,
+                                    double viewportW, double[] normW, double[] normC, Fit out) {
+        if (scale < 1e-6 || viewportW < 1.0) {
+            out.reset();
+            return out;
+        }
+        for (int i = 0; i < rows; i++) {
+            double cx = rowGeometry[i * 3];
+            double w = rowGeometry[i * 3 + 1];
+            normC[i] = ((cx - tx) / scale - viewportW * 0.5) / viewportW;
+            normW[i] = (w / scale) / viewportW;
+        }
+        return fit(normW, normC, rows, out);
     }
 }

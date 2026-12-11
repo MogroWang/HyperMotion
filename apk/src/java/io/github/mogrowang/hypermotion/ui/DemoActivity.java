@@ -32,7 +32,14 @@ public final class DemoActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        m = new M3(this);
+        try {
+            m = new M3(this);
+        } catch (Throwable t) {
+            // 连设计系统都起不来时也要给出画面，而不是闪退。
+            android.util.Log.e("HyperMotion", "演示页初始化失败", t);
+            setContentView(fallback(t));
+            return;
+        }
         try {
             setContentView(build());
         } catch (Throwable t) {
@@ -45,10 +52,12 @@ public final class DemoActivity extends Activity {
 
     /** 出错时的兜底页：把异常栈画出来，而不是闪退。 */
     private View fallback(Throwable t) {
+        float density = getResources().getDisplayMetrics().density;
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setBackgroundColor(0xFF131317);
-        box.setPadding(m.dp(20), m.dp(40), m.dp(20), m.dp(20));
+        box.setPadding(Math.round(20 * density), Math.round(40 * density),
+                Math.round(20 * density), Math.round(20 * density));
 
         android.widget.TextView title = new android.widget.TextView(this);
         title.setText("演示页没能起来");
@@ -60,7 +69,7 @@ public final class DemoActivity extends Activity {
         hint.setText("把下面这段发给开发者就够了。桌面上的功能不受影响。");
         hint.setTextColor(0xFF9AA3B2);
         hint.setTextSize(13);
-        hint.setPadding(0, m.dp(10), 0, m.dp(12));
+        hint.setPadding(0, Math.round(10 * density), 0, Math.round(12 * density));
         box.addView(hint);
 
         java.io.StringWriter sw = new java.io.StringWriter();
@@ -96,7 +105,11 @@ public final class DemoActivity extends Activity {
             View c = chip(DemoView.NAMES[i], false);
             c.setOnClickListener(new View.OnClickListener() {
                 public void onClick(View v) {
-                    view.play(idx);
+                    guard("切换情境", new Runnable() {
+                        public void run() {
+                            view.play(idx);
+                        }
+                    });
                 }
             });
             row.addView(c);
@@ -132,7 +145,11 @@ public final class DemoActivity extends Activity {
                 view.cycleHandoff();
             }
         });
-        root.addView(toggles);
+        // 五个开关在窄屏上放不下：包一层横向滚动，别让最后一个被裁掉。
+        HorizontalScrollView toggleScroll = new HorizontalScrollView(this);
+        toggleScroll.setHorizontalScrollBarEnabled(false);
+        toggleScroll.addView(toggles);
+        root.addView(toggleScroll);
 
         return root;
     }
@@ -155,18 +172,37 @@ public final class DemoActivity extends Activity {
         final android.widget.TextView t = (android.widget.TextView) chip(name, false);
         t.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                r.run();
-                t.setText(view.label(name));
+                guard(name, new Runnable() {
+                    public void run() {
+                        r.run();
+                        t.setText(view.label(name));
+                    }
+                });
             }
         });
         parent.addView(t);
+    }
+
+    /** 点击里出的任何异常都留在屏幕上：演示页是诊断工具，不能因为点一下就闪退。 */
+    private void guard(String what, Runnable r) {
+        try {
+            r.run();
+        } catch (Throwable t) {
+            android.util.Log.e("HyperMotion", "演示页操作失败：" + what, t);
+            android.widget.Toast.makeText(this,
+                    what + " 失败：" + t.getClass().getSimpleName() + " " + t.getMessage(),
+                    android.widget.Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         if (view != null) {
-            view.stop();
+            try {
+                view.stop();
+            } catch (Throwable ignored) {
+            }
         }
     }
 

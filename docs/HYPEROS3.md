@@ -18,10 +18,6 @@
 `META-INF/xposed/java_init.list`，元数据在 `module.prop`，作用域在 `scope.list`。
 只支持 legacy `de.robv` API 的旧 LSPosed 装不上这个模块 —— 要用 LSPosed 2 或 Vector。
 
-**框架要求**：libxposed **API 102**（`minApiVersion=102`）。入口在
-`META-INF/xposed/java_init.list`，元数据在 `module.prop`，作用域在 `scope.list`。
-只支持 legacy `de.robv` API 的旧 LSPosed 装不上这个模块 —— 要用 LSPosed 2 或 Vector。
-
 ## 二、有实证的部分
 
 来源：社区对小米 14 官方全量包 `OS3.0.307.0.WNCCNXM`（Android 16）的反编译 + 交叉验证。
@@ -70,38 +66,33 @@ com.miui.home.common.utils.AnimUtils / com.miui.home.launcher.Utilities
 ## 四·五、作用域怎么写
 
 API 102 里，system_server 的正确写法是**虚拟包名 `system`**，不是 `android`
-（`android` 只覆盖它那些 `android:process=":ui"` 的组件）。这一版不需要 system_server，
-所以 `scope.list` 只有两个包：
+（`android` 只覆盖它那些 `android:process=":ui"` 的组件）。
+
+**1.3.0 起 `scope.list` 是三个包：**
 
 ```
 com.miui.home
 com.android.systemui
+system
 ```
 
-要加 system_server 时，往 `scope.list` 加一行 `system`，并在
-`Module.onSystemServerStarting` 里做事 —— 那里出问题要重启整机，慎用。
+`system` 是必需的：窗口过渡的矩阵是窗口管理器在 system_server 里写的，1.2.x 只勾前两个，
+那段写入模块永远看不到 —— 「开了没效果」最常见的原因就是它。入口是
+`Module.onSystemServerStarting`（API 102），装的是 `SystemServerHooks`：**只挂事务那四个方法
+（`setMatrix` / `setPosition` / `setGeometry` / `setAlpha`），不碰触摸、不引用任何 ROM 私有类**，
+和桌面那份共用 `xposed/TransactionHooks`。那边出问题只能重启整机，所以设置页的高级设置里
+留了「注入 system_server」的单独开关。
 
-## 四·五、作用域怎么写
-
-API 102 里，system_server 的正确写法是**虚拟包名 `system`**，不是 `android`
-（`android` 只覆盖它那些 `android:process=":ui"` 的组件）。这一版不需要 system_server，
-所以 `scope.list` 只有两个包：
-
-```
-com.miui.home
-com.android.systemui
-```
-
-要加 system_server 时，往 `scope.list` 加一行 `system`，并在
-`Module.onSystemServerStarting` 里做事 —— 那里出问题要重启整机，慎用。
+子进程（如 `com.miui.home:recents`）不会被注入 —— `staticScope=true`，用户也不该在范围外启用它。
 
 ## 五、拿到新固件时的排查顺序
 
 ```sh
 # 0) 先确认注入本身成立
 adb logcat -s HyperMotion | head -50
-#    应当看到：装入 com.miui.home（HyperOS Vx.y，Android 36，模式 auto）
+#    应当看到：装入 com.miui.home（HyperOS Vx.y，Android 36，总开关 开，…）
 #    以及：解析到「手势区（边缘返回）」→ com.miui.home.recents.GestureStubView
+#    重启手机之后还应当看到：system_server 已注入：Android 36
 
 # 1) 桌面里的分辨率
 adb shell su -c 'dumpsys window windows | grep -i "GestureStub\|NavigationBar"'
@@ -126,12 +117,14 @@ adb pull /data/local/tmp/gfx.trace
 
 ### 「开了没效果」怎么定位
 
-先看日志里有没有这三行，缺哪一行就往下查：
+先看日志里有没有这几行，缺哪一行就往下查（每个进程各打各的，system_server 那几行要在
+重启手机之后才有）：
 
 | 日志 | 说明 | 缺了意味着 |
 |---|---|---|
-| `装入 com.miui.home（HyperOS …）` | 框架把模块注入了主进程 | 作用域没勾对 / 没重启桌面 / 框架不支持 API 102 |
-| `已挂 Transaction.setMatrix` | 真正干活的 hook 装上了 | 这个固件的窗口过渡不走 `setMatrix`，看 `setPosition` 那行 |
+| `装入 com.miui.home（HyperOS …，总开关 开，…）` | 框架把模块注入了主进程 | 作用域没勾对 / 没重启桌面 / 框架不支持 API 102 |
+| `system_server 已注入：Android 36` + `装入 system（…）` | system_server 那份装上了 | 作用域里没勾 `system`，或勾了没重启手机 |
+| `已挂 tx.setMatrix` | 真正干活的 hook 装上了 | 这个固件的窗口过渡不走 `setMatrix`，看 `已挂 tx.setPosition` / `tx.setGeometry` |
 | `松手 layer=… v=(…) px/s` | 松手时找到了「正在动的图层」 | 见下 |
 
 `松手` 那行出现之后，紧跟着应该是两种之一：
@@ -139,34 +132,13 @@ adb pull /data/local/tmp/gfx.trace
 - `起跳 Δv=(…) px/s` —— 正常，偏移开始工作。
 - `Δv 可以忽略` —— 系统的曲线本来就带着手指的速度，没有可修的东西。
 - `松手：没有正在动的图层，不介入` —— 说明过渡不是由这份代码能看到的写入驱动的：
-  可能窗口过渡跑在 system_server（那就得把 `system` 放进 scope 并在那边挂同样的 hook），
-  也可能这个固件用的是 `setPosition` 之外的路径。
+  1.3.0 之前这多半意味着「写在 system_server 里」，现在那边也挂了同样的 hook；
+  如果三个作用域都看不到，就是这个固件用了 `setPosition` 之外的路径，得重新摸。
 
 这三条判据取代了 1.0.0 里「看起来什么都没发生」的沉默 —— 那时候有三个 bug
 （`lastWriteNanos` 从未赋值、两套时间基混用、矩阵复合顺序错）让整条链根本跑不到这里，
-细节见 CHANGELOG 的 1.1.0。
-
-### 「开了没效果」怎么定位
-
-先看日志里有没有这三行，缺哪一行就往下查：
-
-| 日志 | 说明 | 缺了意味着 |
-|---|---|---|
-| `装入 com.miui.home（HyperOS …）` | 框架把模块注入了主进程 | 作用域没勾对 / 没重启桌面 / 框架不支持 API 102 |
-| `已挂 Transaction.setMatrix` | 真正干活的 hook 装上了 | 这个固件的窗口过渡不走 `setMatrix`，看 `setPosition` 那行 |
-| `松手 layer=… v=(…) px/s` | 松手时找到了「正在动的图层」 | 见下 |
-
-`松手` 那行出现之后，紧跟着应该是两种之一：
-
-- `起跳 Δv=(…) px/s` —— 正常，偏移开始工作。
-- `Δv 可以忽略` —— 系统的曲线本来就带着手指的速度，没有可修的东西。
-- `松手：没有正在动的图层，不介入` —— 说明过渡不是由这份代码能看到的写入驱动的：
-  可能窗口过渡跑在 system_server（那就得把 `system` 放进 scope 并在那边挂同样的 hook），
-  也可能这个固件用的是 `setPosition` 之外的路径。
-
-这三条判据取代了 1.0.0 里「看起来什么都没发生」的沉默 —— 那时候有三个 bug
-（`lastWriteNanos` 从未赋值、两套时间基混用、矩阵复合顺序错）让整条链根本跑不到这里，
-细节见 CHANGELOG 的 1.1.0。
+细节见 CHANGELOG 的 1.1.0。1.2.x 的「开了没效果」则是三件事叠在一起：作用域缺 `system`、
+总开关从没被读过、偏移被写到了每一层 —— 见 CHANGELOG 的 1.3.0。
 
 ## 六、要接结构化接管时
 
@@ -200,5 +172,7 @@ f.motion.start(f.from, f.to, vx, vy, vw, tau, spec.windowParams(), g, false, spe
 - [ ] 结构化接管：先在一台机器上把 `LaunchAnimator` 一族的签名记下来，写进
       `Targets` 的候选表并升到 `VERIFIED`。
 - [ ] genie 着色的 uniform 映射在目标固件上核对（`sf_patch.py --print-stock` 会打印原厂着色器）。
+      1.3.0 起写变形的那一段已经接上（`Takeover.writeGenie` → 同一事务的 `setStretchEffect`），
+      但没有真机证据，所以仍标实验性，并且由 `persist.hypermotion.sf` 挡着不往原厂合成器写。
 - [ ] 桌面缩放 / 背景模糊的通道（`Arbiter.ChannelId.LAUNCHER_SCALE` / `WALLPAPER_BLUR` 已就位，
       但还没有写入端）。

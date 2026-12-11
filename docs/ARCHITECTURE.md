@@ -113,12 +113,17 @@ o(t0) = 0,  o'(t0) = v_前 − v_后(0)
 2. **新曲线的第一帧可能还没动。** 那一帧算出的 `v_后` 是 0，`Δv` 就等于整个松手速度，
    再叠上去成了双倍。所以等它真的动了才算，等两帧还没动就放弃。
 
-### 接管（默认关，`Takeover`）
+### 接管（默认开，`Takeover`）
 
 打开应用时终点已知 —— 全屏，也就是单位矩阵。于是三根弹簧（缩放、x、y）从当前值起飞，
 松手速度交进去，矩阵整段由我们给。关闭不接管：终点是某个图标，位置不可知。
 
-它比加法偏移「替换」得更彻底，也更容易误伤（认错图层窗口会飞错方向），所以默认关。
+它比加法偏移「替换」得更彻底，也更容易误伤（认错图层窗口会飞错方向），所以在设置页的
+高级设置里留着开关。默认开着的原因很实际：在 Δv ≈ 0 的那些 ROM 上，加法偏移什么都看不出来，
+只有接管才会让画面真的变。
+
+1.3.0 之前这条路的两个缺口：偏移没有绑定目标图层（一帧里所有被写过的图层都吃到同一个偏移，
+`Additive.isFor(id)` 现在挡住），以及变形整条路没接线（见第八节）。
 
 ### 结构化接管（未接入）
 
@@ -167,7 +172,7 @@ x* = g_(i*),  i* = min{ i : P_i(系统状态, 手势, 飞行记录) }
 |---|---|
 | 传递速度 | `WindowMotion.copyFrom`（打断时把旧飞行的状态整份搬过来）、`MotionController.interrupt` |
 | 从屏幕测量 | `VelocityFit.quadratic()` —— 二次拟合消掉减速对象的偏差；`HostTest` 第 7 组：真值 −2848，直线拟合 −3424，二次拟合 −2848 |
-| 显式清除 | `Sf.clearStretch`（每段飞行结束必须清）；`LayerWatch` 的接管只作用于自己的偏移，不写他人图层 |
+| 显式清除 | `Takeover.needsClear()` / `clearLayerId()` → `LayerWatch.clearIfNeeded()`：写进别人图层的变形在飞行结束时必须显式清掉（1.3.0 起真的接上了，见第八节） |
 | 迟到的通知 | `FlightRecord.epoch` + `MotionController.isStale` |
 
 ## 七、并行：以记录替代全局阶段
@@ -200,14 +205,37 @@ e(ν) = g ≥ 0 ? √ν : 1 − √(1 − ν)
 `WindowMotion(int rowCount)` 让两者共用同一份代码。`HostTest` 第 9 组用模型本身生成 9 行再
 拟合回来，残差 1.26% 屏宽 —— 与文章说的「约 2%」一致。
 
+### 1.3.0：从模型到 `setStretchEffect` 的那一段
+
+1.2.x 里变形只到「模型算得出几何」为止，`Sf.setGenie` 一次都没被调用过。现在接上了：
+
+```
+Takeover（9 行 WindowMotion）
+  → rowGeometry：屏幕空间里每行的宽度与中心
+  → Genie.fitLayerSpace：反变换回图层视口（scale / tx / viewportW）、按视口宽归一化、拟合两行
+  → Takeover.writeGenie：写进调用方那一次事务（setStretchEffect）
+```
+
+三个必须守住的点：
+
+- **和矩阵同一次事务。** 变形与位置/缩放必须同帧出现，所以 `writeGenie` 拿的是
+  `chain.getThisObject()` 那个 `Transaction`，不是另开一个。
+- **几何按行数分配。** `ys/ws/cs` 跟着 `rows` 走（`ensureGeometry`）。1.3.0 之前写死 9，
+  演示页的 24 行一求值就越界 —— 闪退就是这么来的，`HostTest` 第 13 组是它的回归。
+- **没打补丁就不写。** `persist.hypermotion.sf` 不是 1 时整条路不启用，原厂合成器上
+  一次 `setStretchEffect` 都不会发。
+
 ## 九、上屏：提交的原子性
 
 三条规则落到两处：
 
 1. **应当同时出现的变化放进同一个事务** —— `rt` 层的改写发生在 `Transaction` 的方法调用上
-   （`setMatrix` / `setPosition` / `setAlpha`），也就是在调用方那个事务<b>内部</b>，
+   （`setMatrix` / `setPosition` / `setGeometry` / `setAlpha`），也就是在调用方那个事务<b>内部</b>，
    与它的其它修改必然同帧。API 102 的拦截链让这件事更干净：改过的参数通过
    `chain.proceed(newArgs)` 传下去，调用方复用的 `Matrix` / `float[]` 不会被就地污染。
+   同一份 hook（`xposed/TransactionHooks`）被三个作用域共用 —— 桌面、系统界面，以及
+   **system_server**：窗口过渡的矩阵是窗口管理器在那边写的，1.3.0 之前作用域里没有它，
+   模块就永远看不到那段写入。
 2. **旧的表示在新的表示确认上屏后再移除** —— `MotionController.frame` 里 `pendingFinish`
    在 `listener.onFrame` 之后处理。
 3. **同一图层只用一条提交路径** —— 接管期间该图层的写入被我们统一改写，不再有第二条路径。
@@ -217,7 +245,7 @@ e(ν) = g ≥ 0 ? √ν : 1 − √(1 − ν)
 文章要求「以合成器的输出为准」，并给了四步流程。这个仓库里对应的是：
 
 - **回放真实的触摸** → `DemoActivity` 用的是脚本化的手（和文章一样，理由也写在那）。
-- **先旁路，后接管** → `LayerWatch.setTakeover(false)` 就是旁路；默认状态下只记录。
+- **先旁路，后接管** → `LayerWatch.setTakeover(false)` 就是旁路（只记录、不改写）。
 - **出错时降级** → `MotionRuntime.fail`：连续三次异常自动降级为旁路。
 - **采集合成后的画面** → 这一环在仓库里是缺的（需要在真机上用 Perfetto + 录屏对齐），
   写进了 `docs/HYPEROS3.md` 的待办。
@@ -246,5 +274,5 @@ e(ν) = g ≥ 0 ? √ν : 1 − √(1 − ν)
                  └─────────────────────────────┘
 ```
 
-`core` 一行 Android import 都没有 —— 这是刻意的：它能在主机 JVM 上跑断言，所以那 53 项
+`core` 一行 Android import 都没有 —— 这是刻意的：它能在主机 JVM 上跑断言，所以那 65 项
 不依赖任何设备。
