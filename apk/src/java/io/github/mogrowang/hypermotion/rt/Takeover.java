@@ -84,6 +84,10 @@ public final class Takeover {
         return active && id == layerId;
     }
 
+    public long layerId() {
+        return layerId;
+    }
+
     public void evaluate(long tau) {
         if (!active) {
             return;

@@ -152,7 +152,7 @@ public final class MotionRuntime {
             spec.positionResponse = prefs.posResponse();
             spec.scaleResponse = prefs.scaleResponse();
             spec.layoutResponse = prefs.layoutResponse();
-            layerWatch.frame(clock.timeNanos());
+            layerWatch.frame(clock.timeNanos(), now);
             diagTick(now);
         } catch (Throwable t) {
             fail("帧处理异常", t);

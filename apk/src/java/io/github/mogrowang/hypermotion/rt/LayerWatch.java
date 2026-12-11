@@ -61,6 +61,8 @@ public final class LayerWatch {
         int recentWrites;
         long recentWindowStart;
         long lastScaleUpReal;
+        float prevScale = 1f;
+        int upStreak;
         final VelocityFit fitX = new VelocityFit();
         final VelocityFit fitY = new VelocityFit();
         final VelocityFit fitScale = new VelocityFit();
@@ -201,7 +203,7 @@ public final class LayerWatch {
         }
     }
 
-    public void onMatrix(long id, Matrix matrix, float[] float9, long real) {
+    public void onMatrix(long id, Matrix matrix, float[] float9, long real, long tau) {
         writes++;
         Track t = track(id, real);
         float[] v = new float[9];
@@ -210,21 +212,22 @@ public final class LayerWatch {
         } else {
             values(matrix, v);
         }
-        float prevScale = t.scale;
+        t.prevScale = t.scale;
         t.scale = v[0];
         t.x = v[2];
         t.y = v[5];
         t.hasWrite = true;
         t.lastWriteReal = real;
-        if (t.scale > prevScale + 0.002f) {
+        if (t.scale > t.prevScale + 0.002f) {
             t.lastScaleUpReal = real;
         }
         t.writesInFrame++;
         bumpRecent(t, real);
         t.sample(real);
+        detectOpening(t, tau);
     }
 
-    public void onPosition(long id, float x, float y, long real) {
+    public void onPosition(long id, float x, float y, long real, long tau) {
         writes++;
         Track t = track(id, real);
         t.x = x;
@@ -408,6 +411,51 @@ public final class LayerWatch {
         }
     }
 
+    /**
+     * 过渡检测：不靠「松手」，靠「这个图层正在朝 1 放大」。
+     *
+     * <p>为什么非要这样：最常见的交互是<b>点一下图标</b>开应用 —— 没有拖动、没有松手，
+     * 打开动画由点击直接触发。只在 ACTION_UP 起跳的话，这一下模块什么都不会做，
+     * 使用者看到的就是「开了没效果」。
+     *
+     * <p>判据要求连续两帧放大、最近写过至少三次、缩放还在 (0.03, 0.995) 之间、速度为正值。
+     * 同时只允许一段接管，避免把别的缩放动画一并劫走。
+     */
+    private void detectOpening(Track t, long tau) {
+        if (!takeoverOn || spec == null || takeover.active()) {
+            return;
+        }
+        if (t.scale >= 0.995f || t.scale < 0.03f) {
+            t.upStreak = 0;
+            return;
+        }
+        if (t.scale > t.prevScale + 0.0008f) {
+            t.upStreak++;
+        } else {
+            t.upStreak = 0;
+            return;
+        }
+        if (t.upStreak < 2 || t.recentWrites < 3) {
+            return;
+        }
+        // 只在「小窗长大」时接管。打开应用从图标尺寸（约 0.1）长到 1，起点必然偏小；
+        // 对话框之类从 0.8 起步，不该被我们掰成全屏。
+        if (t.scale > 0.75f) {
+            return;
+        }
+        if (Math.abs(t.x) < 4f && Math.abs(t.y) < 4f) {
+            return;
+        }
+        double vs = t.vs();
+        if (vs <= 0.05) {
+            return;
+        }
+        takeover.begin(t.id, t.scale, t.x, t.y, vs, t.vx(), t.vy(), tau, spec);
+        takeovers++;
+        t.upStreak = 0;
+        HLog.i("检测到打开过渡，开始接管（点图标也会走到这里）");
+    }
+
     /** 新曲线的第一个值到了：算出它的初速度，确定 Δv，起跳。 */
     public void resolvePending(long id, long real, long tau) {
         if (!pending.valid || id != pending.layerId || takeover.active()) {
@@ -513,10 +561,14 @@ public final class LayerWatch {
 
     // ---------------------------------------------------------------- 每帧
 
-    public void frame(long tau) {
+    public void frame(long tau, long real) {
         if (takeover.active()) {
             takeover.evaluate(tau);
-            if (takeover.settled()) {
+            Track t = tracks.get(takeover.layerId());
+            if (t == null || real - t.lastWriteReal > 100_000_000L) {
+                // 这段过渡已经不写了（结束或被别人接手）：放手，别继续压在别人的帧上。
+                takeover.end("图层不再写入");
+            } else if (takeover.settled()) {
                 takeover.end("到位");
             }
         }

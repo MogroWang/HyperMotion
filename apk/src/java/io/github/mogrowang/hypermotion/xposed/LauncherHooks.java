@@ -68,7 +68,7 @@ public final class LauncherHooks {
                             long tau = rt.tau();
                             Matrix m = (Matrix) chain.getArg(1);
                             float[] f9 = (float[]) chain.getArg(2);
-                            watch.onMatrix(id, m, f9, real);
+                            watch.onMatrix(id, m, f9, real, tau);
                             watch.resolvePending(id, real, tau);
                             LayerWatch.Patch p = watch.patchMatrix(id, m, f9, tau);
                             if (p == null) {
@@ -100,7 +100,7 @@ public final class LauncherHooks {
                             long real = System.nanoTime();
                             float x = (Float) chain.getArg(1);
                             float y = (Float) chain.getArg(2);
-                            watch.onPosition(id, x, y, real);
+                            watch.onPosition(id, x, y, real, rt.tau());
                             watch.resolvePending(id, real, rt.tau());
                             float[] shifted = watch.patchPosition(x, y);
                             if (shifted == null) {
