@@ -94,6 +94,9 @@ public final class SettingsActivity extends Activity {
             show(0);
             registerBack();
             probeEnv();
+            // 设置页的「运行环境」也要用日志判断注入，所以启动就读一次；
+            // 结果回来时 refreshEnvRows() 会把这一行刷新掉。
+            readLog();
         } catch (Throwable t) {
             android.util.Log.e("HyperMotion", "设置页初始化失败", t);
             try {
@@ -1157,10 +1160,12 @@ public final class SettingsActivity extends Activity {
                         dirty = false;
                         toast("重启作用域已执行，结果见诊断页");
                         refreshDirty();
-                        if (tab == 1) {
-                            // 刚重启完，自动再读一次日志：用户不必再点一次「刷新」。
-                            readLog();
-                        }
+                        // 刚重启完：等进程真的回来（1–3 秒）再读，免得读到旧的最后一行。
+                        ui.postDelayed(new Runnable() {
+                            public void run() {
+                                readLog();
+                            }
+                        }, 3_500L);
                     }
                 });
             }
