@@ -65,6 +65,17 @@ echo "== 3. 界面文字 =="
 echo "--- 版本 chip（应当等于 apk/version.properties）---"
 "$ADB" shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' | grep -oE 'text="v[0-9][^"]*"' | head -3
 
+echo "== 3a. 设置页截图（看排版，包括手感页顶部的预览）=="
+mkdir -p "$ROOT/out"
+"$ADB" exec-out screencap -p > "$ROOT/out/smoke-settings.png" 2>/dev/null || true
+# 滚到「手感」再看一眼：预览在运行环境下面，首屏通常看不到。
+"$ADB" shell input swipe 160 520 160 200 240 || true
+sleep 1
+"$ADB" exec-out screencap -p > "$ROOT/out/smoke-preview.png" 2>/dev/null || true
+"$ADB" shell uiautomator dump /sdcard/ui3.xml >/dev/null 2>&1
+"$ADB" shell cat /sdcard/ui3.xml 2>/dev/null | tr '>' '\n' \
+  | grep -oE 'text="[^"]*(预览|暂停|循环)[^"]*"' | head -4
+
 echo "== 3b. 切到诊断页 =="
 # 从界面树里找「诊断」这一项的真实坐标再点，别赌分辨率（不同 AVD 的导航栏高度不一样）。
 XY="$("$ADB" shell cat /sdcard/ui.xml 2>/dev/null | python3 -c "
