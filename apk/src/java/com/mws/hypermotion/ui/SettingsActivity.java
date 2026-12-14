@@ -414,7 +414,7 @@ public final class SettingsActivity extends Activity {
         TextView styleTitle = m.title("风格");
         styleTitle.setPadding(0, m.dp(14), 0, m.dp(2));
         basic.addView(styleTitle);
-        TextView styleSub = m.body("预设会直接改写高级设置里的四根 response；动过滑块就变成「自定义」。");
+        TextView styleSub = m.body("预设会改写四根 response；动过滑块就变成「自定义」。");
         styleSub.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
         styleSub.setPadding(0, m.dp(2), 0, m.dp(8));
         basic.addView(styleSub);
@@ -479,10 +479,9 @@ public final class SettingsActivity extends Activity {
         col.addView(apply);
 
         // ---- 高级设置（折叠）
-        col.addView(m.section("外观"));
-        LinearLayout look = m.card(m.surface);
-        look.addView(m.row("跟随壁纸取色（Monet）", "关掉就用固定的紫调；部分机型关掉系统取色后，"
-                        + "「跟随」会变成很灰的中性色",
+        col.addView(m.section("高级"));
+        LinearLayout adv = m.card(m.surface);
+        adv.addView(m.row("跟随壁纸取色", "Monet。关掉退回固定紫调",
                 bool(Prefs.K_DYNAMIC_COLOR, true), new M3.Compound() {
                     public void onChanged(boolean v) {
                         // 主题色在 Activity 构造时读一次，改完得重建界面。
@@ -490,10 +489,7 @@ public final class SettingsActivity extends Activity {
                         recreate();
                     }
                 }));
-        col.addView(look);
-
-        col.addView(m.section("高级"));
-        LinearLayout adv = m.card(m.surface);
+        adv.addView(m.divider());
         final LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView head = m.title("展开高级设置");
@@ -593,9 +589,8 @@ public final class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         col.addView(m.display("诊断"));
-        TextView sub = m.body("诊断只认日志。注入进程拿到的远程设置是只读的（edit() 会抛异常），"
-                + "旧版把「装入 / 存活 / 最后一帧」写回去 —— 那条通道从来没成功过，所以模块在跑，"
-                + "页面也显示「未装入」。下面是 root 读出的 logcat（tag HyperMotion，整个缓冲区，不截断）。");
+        TextView sub = m.body("root 读出的模块日志（tag HyperMotion，整个缓冲区）。"
+                + "「活动」那一行是实时计数，做完手势最多一秒出现。");
         sub.setPadding(0, m.dp(8), 0, m.dp(6));
         col.addView(sub);
 
@@ -639,16 +634,10 @@ public final class SettingsActivity extends Activity {
         col.addView(m.section("怎么读"));
         LinearLayout help = m.card(m.surfaceHigh);
         help.addView(m.gap(m.dp(8)));
-        TextView h = m.body("一条模块输出都没有：模块没有被任何进程加载 —— 先在模块管理器里启用，"
-                + "勾上 com.miui.home / com.android.systemui / system，再点「重启作用域」"
-                + "（system 那部分要重启手机）。\n\n"
-                + "有输出但没有「装入」：logcat 缓冲被别的应用刷过去了。重启作用域后会立刻再读一次，"
-                + "那一次一定在。\n\n"
-                + "写着「进程里是 v…，当前 v…」：进程里还是旧代码（App 升级不会换掉已经在跑的进程），"
-                + "重启作用域即可。\n\n"
-                + "有「装入」但「写入点：…挂上 0 个」：这个固件的事务方法和我们认领的不一样，"
-                + "把这一行发出来。\n\n"
-                + "有「写入点」但桌面滑动手感没变：看「松手」与「Δv」——Δv 很小说明系统曲线本来就带手指速度。");
+        TextView h = m.body("没有模块输出：模块没被加载 —— 先启用模块、勾作用域，再重启。\n"
+                + "有输出但「写入 0」：这个固件的过渡没走我们认领的写入点。\n"
+                + "「写入」在涨但「修正 / 接管 0」：写入与松手不在同一个进程（系统动画在 system_server）。\n"
+                + "有「装入」但挂上 0 个写入点：把这一行发出来。");
         h.setPadding(0, m.dp(4), 0, m.dp(14));
         help.addView(h);
         col.addView(help);

@@ -343,14 +343,27 @@ final class TransactionHooks {
                 };
 
             case CROP:
+                // 裁剪以前只观察。HyperOS 的窗口过渡大量走它（真机日志：crop 785 次、
+                // 矩阵 0 次），而这条通道上的图层没有任何 setPosition —— 不在这里施加偏移，
+                // 就永远「写入几千次、画面纹丝不动」。偏移是衰减的误差项，不会把画面挪走。
                 return new Hooks.Body() {
                     public Object intercept(XposedInterface.Chain chain) throws Throwable {
                         SurfaceControl sc = (SurfaceControl) chain.getArg(0);
-                        if (sc != null) {
-                            watch.onCrop(Sf.layerId(sc),
-                                    (android.graphics.Rect) chain.getArg(1), System.nanoTime());
+                        if (sc == null) {
+                            return chain.proceed();
                         }
-                        return chain.proceed();
+                        long id = Sf.layerId(sc);
+                        long real = System.nanoTime();
+                        android.graphics.Rect crop =
+                                (android.graphics.Rect) chain.getArg(1);
+                        watch.onCrop(id, crop, real);
+                        target.set(id, sc, chain.getThisObject());
+                        android.graphics.Rect moved = watch.patchCrop(target, crop);
+                        afterWrite(rt, watch, real);
+                        if (moved == null) {
+                            return chain.proceed();
+                        }
+                        return chain.proceed(new Object[]{sc, moved});
                     }
                 };
 

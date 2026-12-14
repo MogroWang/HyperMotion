@@ -70,6 +70,16 @@ public final class LayerWatch {
         long lastScaleUpReal;
         float prevScale = 1f;
         int upStreak;
+        /** 裁剪几何：这条通道上的过渡只写 setCrop（桌面关闭动画常见）。 */
+        boolean hasCrop;
+        float cropWidth0 = -1f;
+        float cropTop0 = -1f;
+        float cropL;
+        float cropT;
+        float cropR;
+        float cropB;
+        final VelocityFit fitCropL = new VelocityFit();
+        final VelocityFit fitCropT = new VelocityFit();
         final VelocityFit fitX = new VelocityFit();
         final VelocityFit fitY = new VelocityFit();
         final VelocityFit fitScale = new VelocityFit();
@@ -148,6 +158,14 @@ public final class LayerWatch {
     private int genieWrites;
     private int writes;
     private int geometryWrites;
+    private int matrixWrites;
+    private int positionWrites;
+    private int scaleWrites;
+    private int alphaWrites;
+    /** 最近一次任意写入的时刻，与「突发」检测：手指松开后系统曲线接手，写入会短暂停顿。 */
+    private long lastAnyWriteReal;
+    private int burstWrites;
+    private boolean burstClosed;
     private int cropWrites;
     private long lastGeometryReal;
     private int releases;
@@ -217,10 +235,81 @@ public final class LayerWatch {
     public void onCrop(long id, android.graphics.Rect crop, long real) {
         cropWrites++;
         lastGeometryReal = real;
-        if (crop != null && cropWrites <= 3) {
-            HLog.v(String.format("setCrop #%d (%d, %d, %d, %d)",
+        noteWrite(real);
+        if (crop == null) {
+            return;
+        }
+        // 裁剪也要进 track：HyperOS 的窗口过渡大量走 setCrop，而这条通道上的图层
+        // 从来没有 setPosition / setMatrix 写入 —— 不跟踪它，hottest() 永远找不到目标，
+        // 表现就是「写入几千次、松手 0、接管 0、画面不动」。
+        Track t = track(id, real);
+        t.hasCrop = true;
+        t.cropL = crop.left;
+        t.cropT = crop.top;
+        t.cropR = crop.right;
+        t.cropB = crop.bottom;
+        if (t.cropWidth0 < 0) {
+            t.cropWidth0 = crop.width();
+            t.cropTop0 = crop.top;
+        }
+        t.lastWriteReal = real;
+        t.writesInFrame++;
+        bumpRecent(t, real);
+        t.sample(real);
+        t.fitCropL.add(real, t.cropL);
+        t.fitCropT.add(real, t.cropT);
+        t.fitCropL.trim(real);
+        t.fitCropT.trim(real);
+        if (cropWrites <= 3) {
+            HLog.i(String.format("setCrop #%d (%d, %d, %d, %d)",
                     id, crop.left, crop.top, crop.right, crop.bottom));
         }
+    }
+
+    /** 记一次任意写入（用于「突发」检测）。 */
+    private void noteWrite(long real) {
+        lastAnyWriteReal = real;
+        burstWrites++;
+    }
+
+    /**
+     * 推断松手：写入突然停住就是系统曲线接手的那一刻。
+     *
+     * <p>为什么需要它：手机上「上滑回桌面」的窗口写入在 <b>system_server</b>，而手指抬起
+     * 在桌面的触摸 hook 里 —— 两个进程各有各的静态状态，松手信号永远到不了写入这边。
+     * 旧版因此一直「松手 0、接管 0」，一处偏移都没起跳过。
+     *
+     * <p>判据很朴素：连续 ≥6 次写入之后停顿 ≥80 ms。此时用裁剪左/上边缘的拟合速度起跳，
+     * 让窗口在系统曲线之上多走一小段再衰减 —— 与文章里 additive 的语义一致，只是取速度
+     * 的通道从矩阵换成了裁剪。
+     */
+    private void inferRelease(long real, long tau) {
+        Track best = null;
+        double bestSpeed = 0;
+        for (Track t : tracks.values()) {
+            if (!t.hasCrop) {
+                continue;
+            }
+            double vl = t.fitCropL.count() >= 4 ? t.fitCropL.quadratic() : t.fitCropL.linear();
+            double vt = t.fitCropT.count() >= 4 ? t.fitCropT.quadratic() : t.fitCropT.linear();
+            double speed = Math.hypot(vl, vt);
+            if (speed > bestSpeed) {
+                bestSpeed = speed;
+                best = t;
+            }
+        }
+        if (best == null || bestSpeed < 60) {
+            return;
+        }
+        double vl = best.fitCropL.count() >= 4 ? best.fitCropL.quadratic() : best.fitCropL.linear();
+        double vt = best.fitCropT.count() >= 4 ? best.fitCropT.quadratic() : best.fitCropT.linear();
+        float gain = prefs != null ? prefs.velocityGain() : 1f;
+        float response = spec != null ? (float) spec.positionResponse : 0.42f;
+        offset.begin(real, best.id, vl * gain, vt * gain, 0, 0, 0, response);
+        offset.tag("crop");
+        corrections++;
+        HLog.i(String.format("推断松手（写入停顿）：layer=%d crop 边缘 v=(%.0f, %.0f) px/s",
+                best.id, vl, vt));
     }
 
     public int cropWrites() {
@@ -276,6 +365,8 @@ public final class LayerWatch {
 
     public void onMatrix(long id, Matrix matrix, float[] float9, long real, long tau) {
         writes++;
+        matrixWrites++;
+        noteWrite(real);
         Track t = track(id, real);
         float sx;
         float px;
@@ -307,6 +398,8 @@ public final class LayerWatch {
 
     public void onPosition(long id, float x, float y, long real, long tau) {
         writes++;
+        positionWrites++;
+        noteWrite(real);
         Track t = track(id, real);
         t.x = x;
         t.y = y;
@@ -319,6 +412,8 @@ public final class LayerWatch {
 
     public void onAlpha(long id, float a, long real) {
         writes++;
+        alphaWrites++;
+        noteWrite(real);
         Track t = track(id, real);
         t.alpha = a;
         t.hasWrite = true;
@@ -530,6 +625,34 @@ public final class LayerWatch {
             return null;
         }
         return new float[]{dsdx * sx, dtdx, dtdy, dsdy * sy};
+    }
+
+    /**
+     * 改写 {@code setCrop}：裁剪矩形平移我们的偏移。
+     *
+     * <p>为什么这条也能平移：裁剪是「图层里哪一块可见」，把它整体平移，看见的内容就跟着平移 ——
+     * 对一条只写裁剪的过渡来说，这是唯一能施加偏移的通道。偏移是逐渐衰减的误差项，不是新的终点，
+     * 所以不会把画面永久挪走。
+     *
+     * @return 平移后的裁剪，null 表示不改写
+     */
+    public android.graphics.Rect patchCrop(Target target, android.graphics.Rect crop) {
+        if (crop == null) {
+            return null;
+        }
+        long id = target.id;
+        clearIfNeeded(target);
+        if (!additiveOn || !offset.isFor(id)) {
+            return null;
+        }
+        float dx = offset.dx();
+        float dy = offset.dy();
+        if (Math.abs(dx) < 0.5f && Math.abs(dy) < 0.5f) {
+            return null;
+        }
+        android.graphics.Rect r = new android.graphics.Rect(crop);
+        r.offset(Math.round(dx), Math.round(dy));
+        return r;
     }
 
     /**
@@ -765,7 +888,9 @@ public final class LayerWatch {
                 continue;
             }
             boolean moving = Math.abs(t.scale - 1f) > 0.004f
-                    || Math.abs(t.x) > 2f || Math.abs(t.y) > 2f;
+                    || Math.abs(t.x) > 2f || Math.abs(t.y) > 2f
+                    || (t.hasCrop && (t.cropR - t.cropL) < t.cropWidth0 - 4f
+                    || t.cropT > t.cropTop0 + 4f);
             if (!moving) {
                 continue;
             }
@@ -827,6 +952,24 @@ public final class LayerWatch {
                 offset.end();
             }
         }
+        // 写入停顿 = 系统曲线接手。在这里推断「松手」，因为触摸 hook 在别的进程里。
+        if (!burstClosed && burstWrites >= 6 && real - lastAnyWriteReal > 80_000_000L) {
+            burstClosed = true;
+            inferRelease(real, tau);
+        }
+        if (burstClosed && real - lastAnyWriteReal > 400_000_000L) {
+            burstWrites = 0;
+            burstClosed = false;
+        }
+        // 写入停顿 = 系统曲线接手。在这里推断「松手」，因为触摸 hook 在别的进程里。
+        if (!burstClosed && burstWrites >= 6 && real - lastAnyWriteReal > 80_000_000L) {
+            burstClosed = true;
+            inferRelease(real, tau);
+        }
+        if (burstClosed && real - lastAnyWriteReal > 400_000_000L) {
+            burstWrites = 0;
+            burstClosed = false;
+        }
         recycleStale(real);
         for (Track t : tracks.values()) {
             t.writesInFrame = 0;
@@ -837,9 +980,10 @@ public final class LayerWatch {
     /** 一行活动摘要：只在真的有写入时由帧循环打出来，诊断页据此判断「到底有没有动」。 */
     public String activityLine() {
         return String.format("活动 写入 %d（geom %d / crop %d）｜松手 %d（无目标 %d）"
-                        + "｜接管 %d｜修正 %d｜Δv %.0f｜图层 %d",
+                        + "｜接管 %d｜修正 %d｜Δv %.0f｜图层 %d"
+                        + "｜分项 矩阵 %d 位置 %d 缩放 %d 透明 %d",
                 writes, geometryWrites, cropWrites, releases, skips, takeovers, corrections,
-                lastDeltaV, tracks.size());
+                lastDeltaV, tracks.size(), matrixWrites, positionWrites, scaleWrites, alphaWrites);
     }
 
     public String describe() {

@@ -85,7 +85,7 @@ apk/
       ModuleLog             用 root 读 logcat（不带 -t），交给 core/LogScan 解析
       Env / RootShell       环境检测（root / 框架 / 安装权限）与 su
 tools/
-  HostTest.java             主机断言（205 项）
+  HostTest.java             主机断言（208 项）
   version.py                版本解析、versionCode、发布类型、CHANGELOG 抽取
   verify_motion.py          独立重算文章里的数（46 项）
   fakes/                    假的事务类型（分类表按简单名匹配）
@@ -215,6 +215,20 @@ docs/                       架构对照、HyperOS 3 适配笔记
   「写入点：认出 N 个 … 挂上 M 个」。用户报「没效果」时先看这一行 ——
   但**必须按进程看**（`LogScan.Proc.writePoints`）：system_server 可能还停在初始值
   「本进程还没认领」，取全日志最后一条会把桌面认领成功的数字盖掉。
+- **「写入」和「松手」可能不在同一个进程。** 真机证据：窗口过渡的 `SurfaceControl.Transaction`
+  写入发生在 **system_server**（一个图层，裁剪为主），而手指抬起只出现在**桌面**的触摸 hook 里。
+  两个进程各有各的静态状态，`LayerWatch` 里靠 `onRelease` 起跳的偏移永远起不来 ——
+  表现就是「写入几千次、松手 0、接管 0、画面不动」。
+  现在的兜底是 `LayerWatch.inferRelease`：连续 ≥6 次写入后停顿 ≥80 ms 视为「系统曲线接手」。
+  改动这段前先想清楚：**不要把「必须有触摸」当成前提。**
+- **裁剪（setCrop）是这条路上的唯一可写通道。** 走裁剪的图层从来没有 `setPosition`，
+  所以偏移只能落到裁剪矩形上（`patchCrop`）。裁剪是「图层里哪一块可见」，平移它就是平移画面；
+  源矩形、目标帧、几何那几条各自有自己的坐标系，别混着改。
+- **每个通道都要有分项计数**（矩阵 / 位置 / 缩放 / 透明 / 裁剪 / 几何）。只有「写入 N」时，
+  用户报「没效果」根本判断不了走的是哪条路 —— 这是 beta.7 之前一直瞎猜的原因。
+- **日志正文前面还有一层 `HH:mm:ss.SSS`。** `HLog` 自己加了时间前缀，`LogScan.bodyOf` 必须
+  先剥掉再按开头判断类型 —— 否则「活动 / 松手」一条都认不出来（beta.6 的页面一直说
+  「还没有活动记录」就是这个）。新增正文格式时优先用 `indexOf` 而不是 `startsWith`。
 - **诊断依赖的日志必须是 INFO。** 松手（无论有没有目标）与每秒一条的「活动 写入 …」都在
   `HLog.i`：默认 verbose 关着，写进 `HLog.v` 等于诊断页永远读不到 —— 上一版页面一直写
   「松手 0 · 还没见到接管」就是因为它打了 verbose。新增任何「页面要显示的计数」时先确认级别。
@@ -283,7 +297,7 @@ docs/                       架构对照、HyperOS 3 适配笔记
 ## 八、测试与构建
 
 ```sh
-./tools/host_test.sh          # Java 205 项 + Python 46 项 + 版本号 6 组
+./tools/host_test.sh          # Java 208 项 + Python 46 项 + 版本号 6 组
 ./apk/build.sh                # 出包（调试签名，指纹会核对）
 ./apk/build.sh --version      # 只打印「版本名 versionCode」，CI 与测试用它核对
 python3 tools/version.py selftest

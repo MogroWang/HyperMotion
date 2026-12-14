@@ -741,6 +741,16 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         check("活动行：接管", a2.liveTakeovers == 1, String.valueOf(a2.liveTakeovers));
         check("活动行：原文保留", a2.activity.startsWith("活动 写入 128"));
 
+        // 真机上的原样：HLog 在正文最前面又写了一遍 "HH:mm:ss.SSS"，带着它 startsWith 永远不成立。
+        LogScan.Scan a6 = LogScan.of("12-15 00:57:10.443  2573  4451 I HyperMotion:"
+                + " 00:57:10.443 活动 写入 2417（geom 0 / crop 535）｜松手 0（无目标 0）"
+                + "｜接管 0｜修正 0｜Δv 0｜图层 1｜分项 矩阵 0 位置 0 缩放 0 透明 1700");
+        check("带 HLog 时间前缀也认得", a6.liveWrites == 2417, String.valueOf(a6.liveWrites));
+        check("裁剪次数", a6.liveCrop == 535, String.valueOf(a6.liveCrop));
+        check("尾部的分项不干扰前六个数",
+                a6.liveReleases == 0 && a6.liveTakeovers == 0);
+
+        // 真机上的原样：HLog 在正文最前面又写了一遍 "HH:mm:ss.SSS"，带着它 startsWith 永远不成立。
         LogScan.Scan a3 = LogScan.of("12-15 00:26:02.000 27230 27230 I HyperMotion:"
                 + " 松手：没有正在动的图层｜写入 3（geom 2 / crop 0）");
         check("无目标松手也留一行", a3.lastRelease.startsWith("松手：没有正在动"));

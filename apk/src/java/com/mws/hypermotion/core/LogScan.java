@@ -213,21 +213,6 @@ public final class LogScan {
             if (body.startsWith("松手")) {
                 s.lastRelease = body;
             }
-            if (body.startsWith("活动 写入 ")) {
-                s.activity = body;
-                int[] n = numbersOf(body);
-                if (n.length >= 6) {
-                    // 活动 写入 N（geom G / crop C）｜松手 R（无目标 S）｜接管 K｜修正 …
-                    s.liveWrites = n[0];
-                    s.liveGeom = n[1];
-                    s.liveCrop = n[2];
-                    s.liveReleases = n[3];
-                    s.liveTakeovers = n[5];
-                }
-            }
-            if (body.startsWith("松手")) {
-                s.lastRelease = body;
-            }
         }
         return s;
     }
@@ -242,7 +227,17 @@ public final class LogScan {
         if (colon < 0) {
             return null;
         }
-        return line.substring(colon + 1).trim();
+        String body = line.substring(colon + 1).trim();
+        // HLog 在正文最前面加了自己的 "HH:mm:ss.SSS "。剥掉它：页面按正文开头判断类型
+        // （活动 / 松手 / 装入），带着时间戳就一条都对不上。
+        if (body.length() > 12 && body.charAt(2) == ':' && body.charAt(5) == ':'
+                && body.charAt(8) == '.') {
+            int sp = body.indexOf(' ', 12);
+            if (sp > 0) {
+                body = body.substring(sp + 1).trim();
+            }
+        }
+        return body;
     }
 
     /**
