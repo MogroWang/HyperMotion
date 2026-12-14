@@ -78,11 +78,60 @@ public final class SettingsActivity extends Activity {
         super.onCreate(b);
         m = new M3(this);
         sp = getSharedPreferences(Prefs.GROUP, MODE_PRIVATE);
-        setupWindow();
-        setContentView(buildShell());
-        show(0);
-        registerBack();
-        probeEnv();
+        // 设置页是排查用的入口，它自己崩掉就什么都查不了了：把栈画在屏幕上，
+        // 至少能拿到可复现的信息，而不是「点开就闪一下」。
+        try {
+            setupWindow();
+            setContentView(buildShell());
+            show(0);
+            registerBack();
+            probeEnv();
+        } catch (Throwable t) {
+            android.util.Log.e("HyperMotion", "设置页初始化失败", t);
+            try {
+                setContentView(fallback(t));
+            } catch (Throwable ignored) {
+                // 连兜底页都起不来时至少 logcat 里有一条。
+            }
+        }
+    }
+
+    /** 兜底页：把异常栈原样摊开，而不是闪退。 */
+    private View fallback(Throwable t) {
+        int pad = m.dp(20);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(0xFFF7F7F8);
+        box.setPadding(pad, m.dp(48), pad, pad);
+
+        TextView title = new TextView(this);
+        title.setText("设置页没起来");
+        title.setTextColor(0xFFB3261E);
+        title.setTextSize(18);
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        box.addView(title);
+
+        TextView hint = new TextView(this);
+        hint.setText("把下面这段（或 adb logcat -s HyperMotion）发给开发者就够了。"
+                + "已装的模块注入不受影响。");
+        hint.setTextColor(0xFF5F6368);
+        hint.setTextSize(13);
+        hint.setPadding(0, m.dp(10), 0, m.dp(12));
+        box.addView(hint);
+
+        java.io.StringWriter sw = new java.io.StringWriter();
+        t.printStackTrace(new java.io.PrintWriter(sw));
+        TextView trace = new TextView(this);
+        trace.setText(sw.toString());
+        trace.setTextColor(0xFF1A1C22);
+        trace.setTextSize(11);
+        trace.setTextIsSelectable(true);
+        trace.setTypeface(android.graphics.Typeface.MONOSPACE);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(trace);
+        box.addView(sv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        return box;
     }
 
     /** 状态栏/导航栏透明、内容延伸到系统栏后面，再由 insets 让开。 */

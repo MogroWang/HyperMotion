@@ -98,13 +98,12 @@ docs/                       架构对照、HyperOS 3 适配笔记
 - **versionCode**（`tools/version.py`，`build.sh` 与 CI 共用同一套算术）：
 
   ```
-  base    = major·1_000_000 + minor·10_000 + patch·100
-  release = base
-  beta.N  = base − 50 + N
+  code = major·10000 + minor·100 + patch     # 1.0.0 → 10000，1.0.1 → 10001
   ```
 
-  于是 `1.0.0-beta.1` = 999951 < `1.0.0` = 1000000 < `1.0.1` = 1000100。
-  预发布永远小于同号正式版，正式版之间严格递增 —— 这是「覆盖安装」的前提。
+  预发布与同号正式版**共用一个 code**：Android 只拒绝降级，相同 code 的覆盖安装是允许的。
+  所以 `1.0.0-beta.2` → `1.0.0` 能直接装；beta 之间也共用一个 code（sideload 无所谓）。
+  不要用「base − 50 + N」那种带余量的写法 —— code 会变成 999951 这种没人看得懂的数字。
 - **发布类型**：CI 读版本号，含 `-beta` 发 Pre-Release，纯 `x.y.z` 发正式 Release。
   标签 `v<version>` 由发布步骤自动生成，不要手动打。
 - **发布说明**：CI 从 `CHANGELOG.md` 里取同名小节。所以每个版本都要在 CHANGELOG 里有一段。

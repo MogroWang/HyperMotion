@@ -54,7 +54,8 @@
 - `x.y.z` → 正式版（Release）
 - `x.y.z-beta.N` → 预发布（Pre-Release）
 
-APK 永远小于同号的正式版，所以 beta 可以随时升到正式版，正式版之间也严格递增。
+所在的 APK 用 `versionCode = major×10000 + minor×100 + patch`（1.0.0 → 10000）。
+同一版本的 beta 与正式版共用一个 code，可以直接覆盖安装。
 
 ## 设置
 

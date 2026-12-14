@@ -1,0 +1,74 @@
+# 真机以外最接近「打开一次」的验证：在模拟器上装包、启动设置页、抓崩溃栈。
+#
+# 为什么需要它：本机没有设备时，`onCreate` 里的异常只能靠真机 logcat 才能看到。
+# 这个工作流跑一次就能把 `AndroidRuntime` 的栈打出来，配合截图定位是哪一步。
+#
+# 手动触发：Actions → smoke → Run workflow。
+
+name: smoke
+
+on:
+  workflow_dispatch:
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+          log-accepted-android-sdk-licenses: true
+
+      - name: 构建
+        run: ./apk/build.sh
+
+      - name: 打开 KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: 在模拟器上启动
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none
+          script: |
+            set +e
+            adb install -r out/HyperMotion.apk
+            adb logcat -c
+            adb shell am start -W -n com.mws.hypermotion/.ui.SettingsActivity
+            sleep 12
+            echo "===== 前台 ====="
+            adb shell dumpsys activity activities | grep -iE 'topResumedActivity|mResumedActivity' | head -3
+            echo "===== 进程 ====="
+            adb shell pidof com.mws.hypermotion || echo "NO_PROCESS"
+            echo "===== 崩溃缓冲 ====="
+            adb logcat -d -b crash -v threadtime
+            echo "===== AndroidRuntime / HyperMotion ====="
+            adb logcat -d -v threadtime -s AndroidRuntime:E HyperMotion:V ActivityManager:E
+            echo "===== 截图 ====="
+            adb exec-out screencap -p > /tmp/hypermotion.png
+            ls -l /tmp/hypermotion.png
+
+      - name: 上传截图
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-screenshot
+          path: /tmp/hypermotion.png
+          if-no-files-found: warn
