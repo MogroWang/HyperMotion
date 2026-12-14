@@ -106,7 +106,7 @@ echo "== 3c. 自定义弹窗外观（只开第一层，不确认重启）=="
 XY2="$("$ADB" shell cat /sdcard/ui2.xml 2>/dev/null | python3 -c "
 import re, sys
 xml = sys.stdin.read()
-m = re.search(r'text=\\"重启手机\\"[^>]*bounds=\\"\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]\\"', xml)
+m = re.search(r'text=\x22重启手机\x22[^>]*bounds=\x22\[(\d+),(\d+)\]\[(\d+),(\d+)\]\x22', xml)
 if m:
     x1, y1, x2, y2 = map(int, m.groups())
     print((x1 + x2) // 2, (y1 + y2) // 2)
