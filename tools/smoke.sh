@@ -39,6 +39,13 @@ printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/andro
   > "$TMP/AndroidManifest.xml"
 "$BT/aapt2" link -o "$TMP/fake.unsigned.apk" -I "$AJAR" \
   --manifest "$TMP/AndroidManifest.xml" --min-sdk-version 30 --target-sdk-version 35
+# 没有 classes.dex 的包会被系统拒装（INSTALL_FAILED_INVALID_APK: code is missing），
+# 所以补一个最小的空类进去。
+mkdir -p "$TMP/src/org/lsposed/manager" "$TMP/classes" "$TMP/dex"
+printf '%s\n' 'package org.lsposed.manager;' 'public class Stub {}' > "$TMP/src/org/lsposed/manager/Stub.java"
+javac --release 8 -d "$TMP/classes" "$TMP/src/org/lsposed/manager/Stub.java"
+"$BT/d8" --min-api 30 --output "$TMP/dex" "$TMP/classes/org/lsposed/manager/Stub.class"
+( cd "$TMP/dex" && zip -q "$TMP/fake.unsigned.apk" classes.dex )
 "$BT/zipalign" -f 4 "$TMP/fake.unsigned.apk" "$TMP/fake.aligned.apk"
 "$BT/apksigner" sign --key "$ROOT/apk/keys/debug-key.pk8" \
   --cert "$ROOT/apk/keys/debug-cert.pem" --out "$TMP/fake.apk" "$TMP/fake.aligned.apk"
@@ -51,7 +58,8 @@ echo "== 2. 装 HyperMotion 并启动设置页 =="
 sleep 10
 
 echo "== 3. 界面文字 =="
-"$ADB" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+"$ADB" shell uiautomator dump /sdcard/ui.xml
+"$ADB" shell ls -l /sdcard/ui.xml || true
 "$ADB" shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' \
   | grep -oE 'text="[^"]*(LSPosed|注入|没找到|运行环境)[^"]*"' | head -8
 
