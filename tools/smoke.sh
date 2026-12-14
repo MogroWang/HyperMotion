@@ -64,14 +64,25 @@ echo "== 3. 界面文字 =="
   | grep -oE 'text="[^"]*(LSPosed|注入|没找到|运行环境)[^"]*"' | head -8
 
 echo "== 3b. 切到诊断页 =="
-# 底部悬浮栏三等分，中间那个是「诊断」。分辨率 320x640、dpi 160 的 AVD 上，
-# y 取 600 就落在栏里；换成别的设备时这一行只是点空，不会让脚本失败。
-"$ADB" shell input tap 160 600 || true
-sleep 3
+# 从界面树里找「诊断」这一项的真实坐标再点，别赌分辨率（不同 AVD 的导航栏高度不一样）。
+XY="$("$ADB" shell cat /sdcard/ui.xml 2>/dev/null | python3 -c "
+import re, sys
+xml = sys.stdin.read()
+m = re.search(r'text=\"诊断\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]\"', xml)
+if m:
+    x1, y1, x2, y2 = map(int, m.groups())
+    print((x1 + x2) // 2, (y1 + y2) // 2)
+")"
+if [ -n "${XY:-}" ]; then
+  echo "点「诊断」于 $XY"
+  "$ADB" shell input tap $XY || true
+  sleep 3
+fi
 "$ADB" shell uiautomator dump /sdcard/ui2.xml >/dev/null 2>&1
 "$ADB" shell cat /sdcard/ui2.xml 2>/dev/null | tr '>' '\n' \
-  | grep -oE 'text="[^"]{1,70}"' | head -30
-
+  | grep -oE 'text="[^"]{1,70}"' | head -24
+echo "--- 速度读数 ---"
+"$ADB" shell cat /sdcard/ui2.xml 2>/dev/null | tr '>' '\n' | grep -oE 'text="[0-9.]+×"' | head -3
 echo "== 4. 前台 =="
 "$ADB" shell dumpsys activity activities 2>/dev/null \
   | grep -iE 'topResumedActivity|mResumedActivity' | head -3
