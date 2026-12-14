@@ -331,6 +331,10 @@ public final class MotionRuntime {
     /** 一帧：时钟、观测、偏移在这里一起推进一次。 */
     private void onFrame() {
         if (degraded) {
+            // 降级不是无期：异常停 10 秒就重新试。以前一旦降级就再也不会开，
+            // 于是一次并发异常（或一次调试中的失误）会把这个进程的效果永久关掉 ——
+            // 用户那边的观感就是「重启作用域也没用」。
+            maybeRecover();
             return;
         }
         // 帧回调与写入路径可能同时进来。拿不到锁就丢掉这一帧 —— 下一帧马上还会来，
@@ -358,6 +362,22 @@ public final class MotionRuntime {
             fail("帧处理异常", t);
         } finally {
             frameLock.unlock();
+        }
+    }
+
+    /** 降级的自愈：异常停够久就按当前设置重新开张。 */
+    private void maybeRecover() {
+        if (System.nanoTime() - lastErrorNanos < 10_000_000_000L) {
+            return;
+        }
+        degraded = false;
+        degradedReason = null;
+        errors = 0;
+        try {
+            applyPrefs();
+            HLog.w("异常已停止 10 秒，退出降级，重新按设置改写");
+        } catch (Throwable t) {
+            HLog.w("退出降级时出错，保持旁路：" + t);
         }
     }
 
@@ -402,8 +422,13 @@ public final class MotionRuntime {
     }
 
     /** 出错时降级：所有改写立刻停掉，只留旁路记录。 */
+    /** 异常停下之后隔了多久。降级是否解除就看它。 */
+    private long lastErrorNanos;
+
     public void fail(String what, Throwable t) {
         errors++;
+        lastErrorNanos = System.nanoTime();
+        lastErrorNanos = System.nanoTime();
         HLog.e(what, t);
         if (errors >= 3) {
             degraded = true;
@@ -414,7 +439,8 @@ public final class MotionRuntime {
             if (driver != null) {
                 driver.stop();
             }
-            HLog.w("连续 " + errors + " 次异常，已降级为旁路（效果等同未修改的系统）");
+            HLog.w("连续 " + errors + " 次异常，已降级为旁路（效果等同未修改的系统）；"
+                    + "异常停下 10 秒后会自动重试");
         }
     }
 
