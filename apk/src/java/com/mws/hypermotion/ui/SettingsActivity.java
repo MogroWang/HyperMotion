@@ -570,7 +570,8 @@ public final class SettingsActivity extends Activity {
                 copy(logText());
             }
         }), weight());
-        actions.addView(m.action("重启作用域", new View.OnClickListener() {
+        // 三个等宽按钮在这一屏放不下「重启作用域」五个字（会折成两行），短标签足够表达。
+        actions.addView(m.action("重启", new View.OnClickListener() {
             public void onClick(View v) {
                 confirmRestart();
             }
