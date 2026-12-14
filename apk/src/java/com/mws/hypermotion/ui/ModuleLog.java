@@ -102,6 +102,16 @@ final class ModuleLog {
             return procs.isEmpty() ? null : procs.get(procs.size() - 1);
         }
 
+        /** 有没有 system_server 的装入记录。 */
+        boolean hasServer() {
+            for (View v : procs) {
+                if (v.server) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         /** 跑着旧代码的进程（多半是没重启过的 system_server）。 */
         View stale() {
             for (View v : procs) {
@@ -149,6 +159,18 @@ final class ModuleLog {
                 b.append("\n主进程里是 v").append(p.version).append("，当前 v")
                         .append(BuildInfo.VERSION)
                         .append(" —— 装的是新版，进程里还是旧代码，重启作用域后才会换");
+            }
+            if (!hasServer()) {
+                // system_server 没进来这件事必须明说：打开应用的窗口过渡在它那边，
+                // 只有桌面注入时「点开应用」的动画怎么调都不会变。
+                b.append("\nsystem_server 没有装入记录 —— 打开动画在它那边；"
+                        + "确认作用域勾了 system，再重启手机");
+            }
+            if (!hasServer()) {
+                // system_server 没进来这件事必须明说：打开应用的窗口过渡在它那边，
+                // 只有桌面注入时「点开应用」的动画怎么调都不会变。
+                b.append("\nsystem_server 没有装入记录 —— 打开动画在它那边；"
+                        + "确认作用域勾了 system，再重启手机");
             }
             b.append('\n');
             String wp = p != null && p.writePoints.length() > 0 ? p.writePoints : scan.writePoints;
