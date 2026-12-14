@@ -53,6 +53,52 @@ public final class LogScan {
         public int releases;
         /** 保留下来的原始行（给界面直接显示）。 */
         public final List<String> lines = new ArrayList<String>();
+        /** 按 pid 分组的进程。日志里同时有桌面与 system_server 时，这里就有两条。 */
+        public final List<Proc> procs = new ArrayList<Proc>();
+
+        /** 最后一条「装入」所在的 pid（比 {@link #pid} 更接近「模块在哪个前台进程里」）。 */
+        public int loadedPid;
+
+        public Proc proc(int pid) {
+            if (pid <= 0) {
+                return null;
+            }
+            for (Proc p : procs) {
+                if (p.pid == pid) {
+                    return p;
+                }
+            }
+            Proc p = new Proc();
+            p.pid = pid;
+            procs.add(p);
+            return p;
+        }
+
+        /** 跑着旧代码的进程（例如升级后没重启手机的 system_server）。 */
+        public boolean hasLegacy() {
+            for (Proc p : procs) {
+                if (p.legacy) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /**
+     * 一个进程在日志里的样子。
+     *
+     * <p>为什么必须分开：设备的日志里通常同时有桌面（新装的那一版）和 system_server（开机时
+     * 装进去的旧版）。混成一句「pid 2606（system_server），模块版本 v…」会把两个进程的信息拼在
+     * 一起 —— 用户看到的就是「明明是 beta.3，却又写着 system_server」。
+     */
+    public static final class Proc {
+        public int pid;
+        public String name = "";
+        public String version = "";
+        public boolean legacy;
+        public boolean server;
+        public int lines;
     }
 
     private LogScan() {
@@ -63,6 +109,7 @@ public final class LogScan {
         if (raw == null || raw.length() == 0) {
             return s;
         }
+        java.util.HashSet<String> legacySeen = new java.util.HashSet<String>();
         for (String piece : raw.split("\n")) {
             String line = piece.trim();
             if (line.length() == 0) {
@@ -73,8 +120,20 @@ public final class LogScan {
                 continue;
             }
             s.any = true;
-            s.lines.add(line);
             int pid = pidOf(line);
+            boolean legacyLine = body.contains("存活写不进去");
+            // 旧版每 2 秒刷一条同样的 W 级日志：保留第一条用于说明「进程里是旧版」，
+            // 其余丢掉 —— 否则 174 行里绝大多数都是它，把真正有用的几行挤没了。
+            if (!legacyLine || legacySeen.add(body)) {
+                s.lines.add(line);
+            }
+            Proc proc = s.proc(pid);
+            if (proc != null) {
+                proc.lines++;
+                if (legacyLine) {
+                    proc.legacy = true;
+                }
+            }
             if (pid > 0) {
                 s.pid = pid;
             }
@@ -86,6 +145,15 @@ public final class LogScan {
                 if (v.length() > 0) {
                     s.version = v;
                 }
+                if (pid > 0) {
+                    s.loadedPid = pid;
+                }
+                if (proc != null) {
+                    proc.name = s.process;
+                    if (v.length() > 0) {
+                        proc.version = v;
+                    }
+                }
             }
             int wp = body.indexOf("写入点：");
             if (wp >= 0) {
@@ -93,6 +161,12 @@ public final class LogScan {
             }
             if (body.contains("system_server 已注入")) {
                 s.systemServer = true;
+                if (proc != null) {
+                    proc.server = true;
+                    if (proc.name.length() == 0) {
+                        proc.name = "system_server";
+                    }
+                }
             }
             int dg = body.indexOf("已降级");
             if (dg >= 0) {
@@ -104,7 +178,7 @@ public final class LogScan {
             if (body.contains("松手 layer=")) {
                 s.releases++;
             }
-            if (body.contains("存活写不进去")) {
+            if (legacyLine) {
                 s.legacyWrite = true;
             }
         }

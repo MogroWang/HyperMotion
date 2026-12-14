@@ -705,6 +705,59 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         check("别的 tag 不算模块输出", !scan5.any && scan5.lines.isEmpty());
         check("空输入不炸", !LogScan.of("").any && !LogScan.of(null).any);
 
+        System.out.println("\n18e. 日志按进程分开：桌面是新版、system_server 还在跑旧版");
+        // 真机上出现过的那一组：桌面 pid 22997 打「装入 … beta.3」，system_server pid 2606
+        // 每 2 秒刷一条「存活写不进去」（旧版代码的指纹）。揉成一句就会得出
+        // 「pid 2606（system_server），模块版本 beta.3」这种不可能的组合。
+        String mixed = "12-14 23:22:58.577 22997 22997 I HyperMotion:"
+                + " 模块已装入进程 com.miui.home · v1.0.0-beta.3（框架 LSPosed 1.9.2，API 102）\n"
+                + "12-14 23:22:58.960  2606  4255 W HyperMotion: 存活写不进去："
+                + "java.lang.UnsupportedOperationException: Read only implementation\n"
+                + "12-14 23:23:00.961  2606  4255 W HyperMotion: 存活写不进去："
+                + "java.lang.UnsupportedOperationException: Read only implementation\n"
+                + "12-14 23:23:02.962  2606  4255 W HyperMotion: 存活写不进去："
+                + "java.lang.UnsupportedOperationException: Read only implementation\n"
+                + "12-14 23:23:04.000 22997 23155 I HyperMotion: HyperOS 手势区已初始化（注入存活）";
+        LogScan.Scan mix = LogScan.of(mixed);
+        check("两个进程各自成组", mix.procs.size() == 2, String.valueOf(mix.procs.size()));
+        check("装入记录记在桌面那个 pid 上", mix.loadedPid == 22997, String.valueOf(mix.loadedPid));
+        LogScan.Proc home = mix.proc(22997);
+        check("桌面这一组：进程名", home != null && "com.miui.home".equals(home.name));
+        check("桌面这一组：版本是 beta.3",
+                home != null && "1.0.0-beta.3".equals(home.version));
+        LogScan.Proc srv = mix.proc(2606);
+        check("system_server 这一组被认成旧版", srv != null && srv.legacy);
+        check("system_server 这一组没有版本号", srv != null && srv.version.length() == 0);
+        check("整体有旧版进程", mix.hasLegacy());
+        check("旧版刷屏只留一条", mix.lines.size() == 3, mix.lines.size() + " 条");
+
+        System.out.println("\n18f. 收进图标：内容淡出、图标淡入、圆角跟着收");
+        // 内容不透明度：拖动阶段必须全实，落地时必须为 0（否则最后一帧还会「啪」地消失）。
+        near("p=0 内容全实", WindowPath.contentAlpha(0f), 1.0, 1e-6);
+        near("p=0.58 仍是全实", WindowPath.contentAlpha(0.58f), 1.0, 1e-6);
+        near("p=1 内容全透明", WindowPath.contentAlpha(1f), 0.0, 1e-6);
+        boolean mono = true;
+        float prev = 1.01f;
+        for (int i = 0; i <= 100; i++) {
+            float a = WindowPath.contentAlpha(i / 100f);
+            if (a > prev + 1e-6) {
+                mono = false;
+            }
+            prev = a;
+        }
+        check("内容不透明度单调不增", mono);
+        near("p=0 图标不露", WindowPath.iconAlpha(0f), 0.0, 1e-6);
+        near("p=0.72 图标不露", WindowPath.iconAlpha(0.72f), 0.0, 1e-6);
+        near("p=1 图标全出", WindowPath.iconAlpha(1f), 1.0, 1e-6);
+        check("中间有一段交叉（内容还在、图标已透出）",
+                WindowPath.iconAlpha(0.85f) > 0.05f && WindowPath.contentAlpha(0.85f) > 0.05f,
+                String.format("icon=%.2f content=%.2f", WindowPath.iconAlpha(0.85f),
+                        WindowPath.contentAlpha(0.85f)));
+        near("全屏圆角 → 图标圆角：p=0", WindowPath.cornerRadius(26f, 5f, 0f), 26.0, 1e-6);
+        near("全屏圆角 → 图标圆角：p=1", WindowPath.cornerRadius(26f, 5f, 1f), 5.0, 1e-6);
+        check("圆角随 p 单调变小",
+                WindowPath.cornerRadius(26f, 5f, 0.4f) > WindowPath.cornerRadius(26f, 5f, 0.7f));
+
         System.out.println("\n19. 变形网格：两行模型 → 顶点（GenieMesh）");
         // 不形变时顶点必须落在直线网格上：网格画错一像素，画面上就是整块内容偏移。
         float[] v = new float[(8 + 1) * (2 + 1) * 2];

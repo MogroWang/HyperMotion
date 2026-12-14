@@ -44,6 +44,55 @@ public final class WindowPath {
         return lerp(from, to, p) - lerp(from, to, pGrab);
     }
 
+    /** 内容开始淡出的进度。之前完全不透明：拖动阶段窗口必须是实的，看着才像被手指拿着。 */
+    public static final float FADE_IN = 0.58f;
+
+    /** 图标从「一点不露」到「完全接管」的区间。它比内容的淡出更晚开始、更晚结束。 */
+    public static final float ICON_IN = 0.72f;
+    public static final float ICON_FULL = 0.97f;
+
+    /**
+     * 窗口内容的不透明度。
+     *
+     * <p>为什么要有这条曲线：文章里窗口收进图标时，内容不是「到点消失」，而是被图标逐帧盖住 ——
+     * 形状先到、内容后没。演示页没有图层合成，只能用自己的 alpha 把这件事补出来：{@code p}
+     * 越过 {@link #FADE_IN} 之后平滑降到 0，于是落地那一刻已经没有东西可「消失」。
+     */
+    public static float contentAlpha(float p) {
+        float t = (clamp01(p) - FADE_IN) / (1f - FADE_IN);
+        return 1f - smooth(t);
+    }
+
+    /**
+     * 图标的不透明度：与内容交叉淡入。
+     *
+     * <p>起始点比内容淡出更晚（{@link #ICON_IN}），所以中间有一段「内容还看得见一半、图标已经
+     * 透出来」的重叠 —— 少了这一段，两件事会像硬切。
+     */
+    public static float iconAlpha(float p) {
+        float t = (clamp01(p) - ICON_IN) / (ICON_FULL - ICON_IN);
+        return smooth(t);
+    }
+
+    /**
+     * 圆角：全屏的圆角 → 图标的圆角。
+     *
+     * <p>窗口缩小时圆角必须跟着收，否则缩小到最后仍是「大圆角的小方块」，与图标接不上。
+     * 用 smoothstep 而不是线性：{@code p} 很小时窗口几乎没变形，圆角不该先动。
+     */
+    public static float cornerRadius(float fullCorner, float iconCorner, float p) {
+        return lerp(fullCorner, iconCorner, smooth(clamp01(p)));
+    }
+
+    private static float smooth(float t) {
+        float f = clamp01(t);
+        return f * f * (3f - 2f * f);
+    }
+
+    private static float clamp01(float v) {
+        return v < 0f ? 0f : (v > 1f ? 1f : v);
+    }
+
     public static float lerp(float a, float b, float f) {
         return a + (b - a) * f;
     }

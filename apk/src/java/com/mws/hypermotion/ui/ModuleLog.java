@@ -3,6 +3,9 @@ package com.mws.hypermotion.ui;
 import com.mws.hypermotion.core.LogScan;
 import com.mws.hypermotion.rt.BuildInfo;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /**
  * 读「模块自己写的日志」——诊断的唯一可靠信源。
  *
@@ -15,40 +18,93 @@ import com.mws.hypermotion.rt.BuildInfo;
  * <h3>为什么不能带 {@code -t N}</h3>
  * {@code -t} 截的是<b>整个缓冲区</b>的最后 N 行，不是「本 tag 的最后 N 行」。设备上没触摸就没有帧，
  * 几小时里别的应用会把缓冲区刷过好几轮，模块装入时那几行早就滚出去了 —— 界面据此断言
- * 「没有任何进程加载模块」。现在读整个缓冲区（它本身有上限），在内存里再截。
+ * 「没有任何进程加载模块」。
  *
- * <h3>解析在 core</h3>
- * 逐行认什么、怎么认，全在 {@link LogScan}：纯字符串处理，不碰 Android，主机测试能锁住
- * （模拟器装不出日志，这段逻辑只能这样验）。
+ * <h3>为什么按 pid 分开</h3>
+ * 设备的日志里通常同时有三个进程：桌面（刚装的那一版）、SystemUI、以及开机时装进去的
+ * system_server。App 升级不会换掉已经在跑的进程，所以 system_server 往往还是旧版 —— 它会一直
+ * 刷「存活写不进去」。把所有行揉成一句，就会得到「pid 2606（system_server），模块版本
+ * v1.0.0-beta.3」这种自相矛盾的结论。这里按 {@link LogScan.Proc} 分组，各自报告版本与存活。
+ *
+ * <p>解析在 {@link LogScan}：纯字符串处理、不碰 Android，主机测试能锁住（模拟器装不出真日志）。
  */
 final class ModuleLog {
 
     static final String TAG = LogScan.TAG;
 
-    /** 一次读取的结果：解析结果 + 这次读取本身是否成功。 */
+    /** 一个进程的诊断视图：日志里说了什么 + 它此刻还在不在。 */
+    static final class View {
+        final int pid;
+        final String name;
+        final String version;
+        final boolean legacy;
+        final boolean server;
+        final boolean alive;
+        final String cmdline;
+
+        View(LogScan.Proc p, boolean alive, String cmdline) {
+            this.pid = p.pid;
+            this.name = p.name.length() > 0 ? p.name : cmdline;
+            this.version = p.version;
+            this.legacy = p.legacy;
+            this.server = p.server;
+            this.alive = alive;
+            this.cmdline = cmdline;
+        }
+
+        boolean sameVersion() {
+            return version.length() == 0 || version.equals(BuildInfo.VERSION);
+        }
+
+        String describe() {
+            StringBuilder b = new StringBuilder();
+            b.append(name.length() > 0 ? name : "pid " + pid);
+            b.append("（pid ").append(pid).append(alive ? "，运行中" : "，已退出");
+            if (version.length() > 0) {
+                b.append("，v").append(version);
+            }
+            b.append("）");
+            return b.toString();
+        }
+    }
+
+    /** 一次读取的结果。 */
     static final class Snapshot {
         boolean ok;
         String error;
         long at;
         LogScan.Scan scan = new LogScan.Scan();
-
-        /** 最后一条输出所在的 pid（0 表示解析不出）。 */
-        int pid() {
-            return scan.pid;
-        }
-
-        /** 那个 pid 的命令行（读不到就是空）。 */
-        String pidProcess = "";
-        /** 那个 pid 还在不在。 */
-        boolean pidAlive;
+        final List<View> procs = new ArrayList<View>();
 
         int lineCount() {
             return scan.lines.size();
         }
 
-        /** 进程里跑的是不是当前这一版代码。 */
-        boolean sameVersion() {
-            return scan.version.length() == 0 || scan.version.equals(BuildInfo.VERSION);
+        /** 装了模块、且不是 system_server 的那个进程（桌面 / SystemUI）。没有就退到任意一个。 */
+        View primary() {
+            View fallback = null;
+            for (View v : procs) {
+                if (v.server) {
+                    continue;
+                }
+                if (v.name.length() > 0) {
+                    fallback = v;
+                }
+            }
+            if (fallback != null) {
+                return fallback;
+            }
+            return procs.isEmpty() ? null : procs.get(procs.size() - 1);
+        }
+
+        /** 跑着旧代码的进程（多半是没重启过的 system_server）。 */
+        View stale() {
+            for (View v : procs) {
+                if (v.legacy || (v.pid > 0 && !v.sameVersion())) {
+                    return v;
+                }
+            }
+            return null;
         }
 
         String summary() {
@@ -60,34 +116,34 @@ final class ModuleLog {
                         + "（也可能是 logcat 缓冲被清过；重启作用域后再读一次）";
             }
             StringBuilder b = new StringBuilder();
-            if (scan.loaded) {
-                b.append("已装入：").append(scan.process.length() > 0
-                        ? scan.process : "（未解析出进程名）");
+            View p = primary();
+            if (scan.loaded && p != null) {
+                b.append("已装入：").append(p.describe());
+            } else if (scan.loaded) {
+                b.append("已装入：").append(scan.process);
             } else {
-                // 有输出但没有装入行：模块确实在进程里跑过，只是那条记录被缓冲刷掉了。
                 b.append("模块有输出（").append(scan.lines.size())
                         .append(" 条），但装入记录已被缓冲刷掉");
             }
-            if (scan.pid > 0) {
-                b.append("\npid ").append(scan.pid);
-                if (pidProcess.length() > 0) {
-                    b.append("（").append(pidProcess).append("）");
+            // 其它进程单独一行：它们的版本可能和主进程不一样，混在一起就会得出错误结论。
+            for (View v : procs) {
+                if (p != null && v.pid == p.pid) {
+                    continue;
                 }
-                b.append(pidAlive ? " 仍在运行" : " 已退出");
+                if (v.pid <= 0) {
+                    continue;
+                }
+                b.append('\n').append(v.describe());
+                if (v.legacy) {
+                    b.append(" 是旧版代码（重启手机才会换）");
+                } else if (!v.sameVersion()) {
+                    b.append(" 与当前 v").append(BuildInfo.VERSION).append(" 不一致");
+                }
             }
-            if (!sameVersion()) {
-                b.append("\n进程里是 v").append(scan.version).append("，当前 v")
-                        .append(BuildInfo.VERSION).append(" —— 装的是新版，进程里还是旧代码，"
-                        + "重启作用域后才会换");
-            } else if (scan.version.length() > 0) {
-                b.append("\n模块版本 v").append(scan.version);
-            } else if (scan.legacyWrite) {
-                // 这一行只有 beta.1 及更早的代码会打：说明进程里是旧版 dex。
-                b.append("\n日志里有「存活写不进去」：那是 beta.1 及更早的代码，"
-                        + "说明进程里跑的是旧版 —— 重启作用域");
-            }
-            if (scan.systemServer) {
-                b.append("\nsystem_server 也在");
+            if (p != null && !p.sameVersion()) {
+                b.append("\n主进程里是 v").append(p.version).append("，当前 v")
+                        .append(BuildInfo.VERSION)
+                        .append(" —— 装的是新版，进程里还是旧代码，重启作用域后才会换");
             }
             b.append('\n');
             if (scan.writePoints.length() > 0) {
@@ -123,29 +179,35 @@ final class ModuleLog {
         }
         s.ok = true;
         s.scan = LogScan.of(r.output);
-        if (s.scan.pid > 0) {
-            probePid(s, s.scan.pid);
+        // 最多探四个进程：每次是一条 su，探太多会把这一步拖成好几秒。
+        int probed = 0;
+        for (LogScan.Proc p : s.scan.procs) {
+            if (p.pid <= 0 || probed >= 4) {
+                continue;
+            }
+            probed++;
+            String cmd = probePid(p.pid);
+            s.procs.add(new View(p, cmd != null, cmd == null ? "" : cmd));
         }
         return s;
     }
 
-    /** pid 还活着吗、它是什么进程。读不到就是不知道，不当成「没注入」。 */
-    private static void probePid(Snapshot s, int pid) {
+    /** 命令行；null 表示这个 pid 已经没了（或读不到）。 */
+    private static String probePid(int pid) {
         try {
             RootShell.Result r = RootShell.run(
                     "cat /proc/" + pid + "/cmdline 2>/dev/null", RootShell.SU_PATHS, 4L);
             if (!r.ok()) {
-                return;
+                return null;
             }
             String cmd = r.output == null ? "" : r.output.replace('\0', ' ').trim();
             if (cmd.length() == 0) {
-                s.pidAlive = false;
-                return;
+                return null;
             }
-            s.pidAlive = true;
             String[] parts = cmd.split("\\s+");
-            s.pidProcess = parts.length > 0 ? parts[0] : cmd;
+            return parts.length > 0 ? parts[0] : cmd;
         } catch (Throwable ignored) {
+            return null;
         }
     }
 

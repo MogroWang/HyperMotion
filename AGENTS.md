@@ -84,7 +84,7 @@ apk/
       ModuleLog             用 root 读 logcat（不带 -t），交给 core/LogScan 解析
       Env / RootShell       环境检测（root / 框架 / 安装权限）与 su
 tools/
-  HostTest.java             主机断言（179 项）
+  HostTest.java             主机断言（198 项）
   version.py                版本解析、versionCode、发布类型、CHANGELOG 抽取
   verify_motion.py          独立重算文章里的数（46 项）
   fakes/                    假的事务类型（分类表按简单名匹配）
@@ -156,6 +156,16 @@ docs/                       架构对照、HyperOS 3 适配笔记
   （`scriptAnchorY + scriptDir·(p − scriptAnchorP)·travel`），并通过 `drag()` 回到同一个 `p`。
   不要在脚本里直接写 `fingerY = 高度 × 比例` —— 那又变成两套映射。
 
+**收进图标的三条曲线**都在 `core/WindowPath`（`contentAlpha` / `iconAlpha` / `cornerRadius`），
+主机测试逐点锁着。它们解决的是同一个问题：`p=1` 那一帧本来会「啪」地消失。
+
+- 内容不透明度 `p ≤ 0.58` 全实、`p = 1` 为 0 —— 拖动阶段窗口必须是实的，落地时已经没有东西可消失；
+- 图标从 `p = 0.72` 起交叉淡入，与内容淡出有重叠；落地后窗口与桌面图标再用 140 ms
+  （`ICON_HANDOFF_NS`）交叉，别把 `flyingUntil` 缩回一帧；
+- 圆角从全屏圆角插值到图标圆角（`iconSize × 0.12`，与 `drawIcon` 的 `r × 0.30` 对齐）。
+  **不要**再把圆角烘进内容位图：按位图宽度定死的圆角，缩小后和图标接不上。绘制时按
+  `cornerRadius` 裁剪（`clipPath`），无位图时退回 `drawRoundRect`。
+
 绘制：内容烘焙成一张位图，每帧只算 `GenieMesh.verts` 的顶点给 `drawBitmapMesh`。
 **不要**退回「每行一个矩形 + 每行一条渐变」—— 行间台阶就是「画面错位」的来源。
 
@@ -185,8 +195,13 @@ docs/                       架构对照、HyperOS 3 适配笔记
   模块装入那几行早就滚出去 —— 界面于是断言「没有任何进程加载模块」。读整个缓冲区
   （它自身有上限），要截在内存里截。
 - **「日志里没有装入」≠「没注入」。** 判据顺序是：日志里有任意一条本 tag 输出 → 注入成立；
-  再看最后一条输出的 `pid` 是否还活着（`/proc/<pid>/cmdline`）与它是什么进程；
-  都没有才说「没加载」。root 没授权时只能说「无法判断」，**不要**说成「没有」。
+  再看主进程的 `pid` 是否还活着（`/proc/<pid>/cmdline`）；都没有才说「没加载」。
+  root 没授权时只能说「无法判断」，**不要**说成「没有」。
+- **诊断必须按 pid 分组。** 日志里通常同时有桌面（新装的那一版）和 system_server（开机时装进去
+  的旧版，每 2 秒刷一条「存活写不进去」）。取「最后一条输出的 pid」会把两者拼成
+  「pid 2606（system_server），模块版本 v1.0.0-beta.3」这种自相矛盾的句子。
+  `core/LogScan` 的 `procs` 是唯一允许的表述方式；`ModuleLog.View` 各自带上版本与存活。
+  system_server 的旧 dex 只能靠重启手机换掉，文案里要写明「不影响桌面侧」。
 - **App 升级不会换掉已经在跑的进程。** 旧进程里仍是旧版 dex，所以「装了 beta.3 却和 beta.1 一样」
   是常态而不是 bug。日志与诊断都带版本（`rt/BuildInfo`，构建时由 `apk/build.sh` 生成，
   **不要**手写同名类，会和生成的那份撞车），不一致就提示「重启作用域」。
@@ -242,7 +257,7 @@ docs/                       架构对照、HyperOS 3 适配笔记
 ## 八、测试与构建
 
 ```sh
-./tools/host_test.sh          # Java 179 项 + Python 46 项 + 版本号 6 组
+./tools/host_test.sh          # Java 198 项 + Python 46 项 + 版本号 6 组
 ./apk/build.sh                # 出包（调试签名，指纹会核对）
 ./apk/build.sh --version      # 只打印「版本名 versionCode」，CI 与测试用它核对
 python3 tools/version.py selftest

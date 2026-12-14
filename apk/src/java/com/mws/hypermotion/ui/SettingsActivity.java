@@ -859,17 +859,32 @@ public final class SettingsActivity extends Activity {
         }
         String seen = fw != null && fw.present() ? fw.describe() : "";
 
-        // 1) 日志里有模块输出 = 注入成立。这是唯一的正面证据，先判它。
+        // 1) 日志里有模块输出 = 注入成立。主进程（桌面 / SystemUI）与 system_server 分开报告，
+        //    否则「system_server 还在跑旧版」会和「桌面已经注入 beta.3」拼成一句自相矛盾的话。
         if (log.ok && log.scan.any) {
+            ModuleLog.View p = log.primary();
             StringBuilder b = new StringBuilder();
-            b.append(log.scan.process.length() > 0 ? "已注入 " + log.scan.process : "已注入");
-            if (log.scan.pid > 0) {
-                b.append("（pid ").append(log.scan.pid)
-                        .append(log.pidAlive ? "，存活" : "，已退出").append("）");
+            b.append(p != null && p.name.length() > 0 ? "已注入 " + p.name : "已注入");
+            if (p != null) {
+                b.append("（pid ").append(p.pid)
+                        .append(p.alive ? "，运行中" : "，已退出");
+                if (p.version.length() > 0) {
+                    b.append("，v").append(p.version);
+                }
+                b.append("）");
+                if (!p.sameVersion()) {
+                    b.append("\n主进程里是旧版，重启作用域后才会换");
+                }
             }
-            if (!log.sameVersion()) {
-                b.append("\n进程里是 v").append(log.scan.version).append("，当前 v")
-                        .append(BuildInfo.VERSION).append(" —— 重启作用域后才会换上新代码");
+            ModuleLog.View stale = log.stale();
+            if (stale != null && (p == null || stale.pid != p.pid)) {
+                b.append("\n").append(stale.name.length() > 0 ? stale.name : "另一个进程")
+                        .append("（pid ").append(stale.pid).append("）还是旧版");
+                if (stale.server) {
+                    // system_server 里的旧 dex 只能靠重启手机换掉：它不影响桌面侧的手势，
+                    // 但会一直刷「存活写不进去」，很容易被误读成「模块出问题了」。
+                    b.append("，重启手机才会换（不影响桌面侧）");
+                }
             }
             setEnv(lsposedRow, true, b.toString());
             return;

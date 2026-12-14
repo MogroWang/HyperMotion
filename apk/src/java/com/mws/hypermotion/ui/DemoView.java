@@ -10,6 +10,7 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.Region;
 import android.graphics.Shader;
 import android.view.Choreographer;
 import android.view.MotionEvent;
@@ -81,6 +82,9 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
 
     /** 物理网格行数（文章图 1 用 24 行）。 */
     private static final int ROWS = 24;
+
+    /** 窗口落地后，与桌面图标交叉淡入的时长（ns）。 */
+    private static final long ICON_HANDOFF_NS = 140_000_000L;
     /** 绘制顶点密度：物理 24 行、着色器只吃两行，画的时候加密到 48 行，行间没有台阶。 */
     private static final int MESH_ROWS = 48;
     private static final int MESH_COLS = 6;
@@ -183,6 +187,8 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
     private final android.graphics.Rect dstI = new android.graphics.Rect();
     private Canvas blurCanvas;
     private final Paint bmpPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    /** 窗口圆角裁剪用的路径（每帧重填，别 new）。 */
+    private final Path clipPath = new Path();
     private final float[] mesh = new float[(MESH_ROWS + 1) * (MESH_COLS + 1) * 2];
     private final float[] outline = new float[(MESH_ROWS + 1) * 4];
     private final Path path = new Path();
@@ -971,9 +977,10 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             }
             w.landed = true;
             w.p = 1f;
-            // 旧表示在新的表示确认上屏之后再移除：这里让两者落在同一帧。
+            // 旧表示在新的表示确认上屏之后再移除 —— 但不能只留一帧：那样内容的最后一帧
+            // 和桌面图标之间没有任何过渡，看着就是「啪」地消失。这里留 140 ms 让两者交叉。
             w.iconFrom = tau;
-            w.flyingUntil = tau + 8_300_000L;
+            w.flyingUntil = tau + ICON_HANDOFF_NS;
             iconCh.retarget(1.0, tau);
         }
     }
@@ -1246,7 +1253,8 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
                     continue;
                 }
                 if (win.landed) {
-                    alpha = tau >= win.iconFrom ? base : 0f;
+                    // 平滑淡入：tau 到点就直接置 1 会在落地那一帧闪一下（见 settleCheck）。
+                    alpha = base * fadeIn((tau - win.iconFrom) / (float) ICON_HANDOFF_NS);
                     float[] d = landingDelta(ax, ay);
                     ax += d[0];
                     ay += d[1];
@@ -1345,40 +1353,70 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             return;
         }
 
+        // 进度：飞行/拖动时由宽度反推，落地就是 1。内容不透明度与圆角都由它推出来 ——
+        // 这样「收进图标」是一个连续的形变，而不是到点消失（见 WindowsPath 的曲线）。
+        float p = win.landed ? 1f : GestureProgress.clamp01(win.p);
+        int alpha = Math.round(255f * WindowPath.contentAlpha(p));
+        float radius = WindowPath.cornerRadius(fullCorner(), iconCorner(), p);
+
         float[] shape = motion.genieShape();
         int n = GenieMesh.verts(mesh, r.left, r.top, r.width(), r.height(),
                 shape[0], shape[2], shape[1], shape[3], motion.genieSign, MESH_COLS, MESH_ROWS);
 
         ensureContent();
         boolean warped = false;
-        if (n > 0 && content != null && !content.isRecycled()) {
+        if (alpha > 2 && n > 0 && content != null && !content.isRecycled()) {
+            // 位图网格是直角矩形的：内容收小之后如果还带着直角，和圆角图标接不上，
+            // 所以先裁一块圆角再画。裁剪失败就退回不裁（宁可直角，也别整帧不画）。
+            c.save();
+            c.clipPath(roundClip(r, radius), Region.Op.INTERSECT);
+            bmpPaint.setAlpha(alpha);
             try {
                 c.drawBitmapMesh(content, MESH_COLS, MESH_ROWS, mesh, 0, null, 0, bmpPaint);
                 warped = true;
             } catch (Throwable t) {
                 HLog.v("drawBitmapMesh 不可用，退回矩形：" + t);
             }
+            bmpPaint.setAlpha(255);
+            c.restore();
         }
-        if (!warped) {
+        if (!warped && alpha > 2) {
             fill.setShader(null);
             fill.setColor(0xFFF3F6FC);
+            fill.setAlpha(alpha);
             tmp.set(r.left, r.top, r.right, r.bottom);
-            c.drawRoundRect(tmp, m.dpf(18), m.dpf(18), fill);
+            c.drawRoundRect(tmp, radius, radius, fill);
+            fill.setAlpha(255);
         }
 
-        // 飞行中的图标：窗口收得比图标大不了多少时由图标接管外观（文章里它是独立图层）。
-        if (win.homeTarget) {
-            float k = (iconSize * 1.8f - r.width()) / Math.max(1f, iconSize * 0.8f);
-            if (k > 0.01f) {
-                drawIcon(c, win.icon, r.centerX(), r.centerY(),
-                        Math.min(r.width(), r.height()) * 0.33f,
-                        GestureProgress.clamp01(k), false);
-            }
+        // 图标接管：窗口收得差不多时，图标在窗口里淡入，与内容的淡出重叠。
+        // 尺寸按窗口边长等比缩，落地那一帧正好等于桌面图标的半径 —— 交接不跳。
+        float iconA = WindowPath.iconAlpha(p);
+        if (iconA > 0.01f) {
+            drawIcon(c, win.icon, r.centerX(), r.centerY(),
+                    Math.min(r.width(), r.height()) * 0.40f, iconA, false);
         }
 
         if (showRows) {
             drawRows(c, motion, r);
         }
+    }
+
+    /** 全屏状态的圆角：跟系统窗口一致，别做成「带小圆角的方块」。 */
+    private float fullCorner() {
+        return m.dpf(26);
+    }
+
+    /** 图标状态的圆角：和 {@link #drawIcon} 里 {@code r * 0.30} 对齐（r = iconSize * 0.40）。 */
+    private float iconCorner() {
+        return iconSize * 0.12f;
+    }
+
+    private Path roundClip(Rect r, float radius) {
+        clipPath.reset();
+        clipPath.addRoundRect(r.left, r.top, r.right, r.bottom, radius, radius,
+                Path.Direction.CW);
+        return clipPath;
     }
 
     /** 「显示每一条」：拟合后的形状边界（红）与 24 行物理网格的分界（黄，仅诊断）。 */
@@ -1532,13 +1570,8 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         tmp.set(w * 0.44f, h * 0.906f, w * 0.56f, h * 0.914f);
         c.drawRoundRect(tmp, h * 0.004f, h * 0.004f, fill);
 
-        // 圆角：DST_IN 做出带抗锯齿的圆角（软件画布上 clipPath 没有 AA）。
-        fill.setShader(null);
-        fill.setColor(0xFFFFFFFF);
-        fill.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
-        tmp.set(1f, 1f, w - 1f, h - 1f);
-        c.drawRoundRect(tmp, w * 0.055f, w * 0.055f, fill);
-        fill.setXfermode(null);
+        // 圆角不烘在这里：它要随窗口收缩从全屏圆角过渡到图标圆角（见 drawWindow 的
+        // WindowPath.cornerRadius）。烘进位图就等于按位图宽度定死，落地时和图标接不上。
         txt.setTypeface(android.graphics.Typeface.DEFAULT);
     }
 
@@ -1717,6 +1750,11 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
      * <p>不用 smoothstep —— 它的末端导数为 0，而「快速上甩」要的正是松手那一刻的最大速度；
      * 用缓动会把每一次甩动都算成「慢慢放下」，落点判定整条路径都是错的。
      */
+    /** 0…1 的平滑过渡；夹到区间，避免落后/超前的一帧算出负值或大于 1。 */
+    private static float fadeIn(float t) {
+        return ease(GestureProgress.clamp01(t));
+    }
+
     private static float ease(float f) {
         return f;
     }
