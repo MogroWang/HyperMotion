@@ -78,12 +78,10 @@ apk/
       SettingsActivity      设置 / 诊断 / 关于三页
       MotionPreview         手感页顶部的循环预览（可暂停；只复用 core 的弹簧与曲线）
       Sheet                 自定义底部弹窗（confirm / choice / list / progress）
-      MotionPreview         手感页顶部的循环预览（可暂停；只复用 core 的弹簧与曲线）
       DemoActivity          演示的外壳（情境条、三个开关、返回）
       DemoView              演示本体：进度驱动的窗口、24 行变形、脚本与实操
       UpdateChecker         GitHub Release 查询、gh-proxy、下载
       ApkProvider           把下载的 APK 交给系统安装器（自实现的最小 FileProvider）
-      ModuleLog             用 root 读 logcat（不带 -t），交给 core/LogScan 解析
       ModuleLog             用 root 读 logcat（不带 -t），交给 core/LogScan 解析
       Env / RootShell       环境检测（root / 框架 / 安装权限）与 su
 tools/
