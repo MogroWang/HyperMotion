@@ -101,6 +101,28 @@ echo "--- 速度读数 ---"
 echo "--- 诊断结论 ---"
 "$ADB" shell cat /sdcard/ui2.xml 2>/dev/null | tr '>' '\n' \
   | grep -oE 'text="[^"]{0,200}(装入|读不到模块日志|读日志失败|写入点|无法判断)[^"]{0,200}"' | head -6
+echo "== 3c. 自定义弹窗外观（只开第一层，不确认重启）=="
+# 「重启手机」在诊断页；点开后截一张，再按返回关掉 —— 千万别点到确认。
+XY2="$("$ADB" shell cat /sdcard/ui2.xml 2>/dev/null | python3 -c "
+import re, sys
+xml = sys.stdin.read()
+m = re.search(r'text=\\"重启手机\\"[^>]*bounds=\\"\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]\\"', xml)
+if m:
+    x1, y1, x2, y2 = map(int, m.groups())
+    print((x1 + x2) // 2, (y1 + y2) // 2)
+")"
+if [ -n "${XY2:-}" ]; then
+  echo "点「重启手机」于 $XY2"
+  "$ADB" shell input tap $XY2 || true
+  sleep 1
+  "$ADB" exec-out screencap -p > "$ROOT/out/smoke-sheet.png" 2>/dev/null || true
+  "$ADB" shell uiautomator dump /sdcard/ui4.xml >/dev/null 2>&1
+  "$ADB" shell cat /sdcard/ui4.xml 2>/dev/null | tr '>' '\n' \
+    | grep -oE 'text="[^"]*(重启|继续|取消)[^"]*"' | head -5
+  "$ADB" shell input keyevent 4 || true
+  sleep 1
+fi
+
 echo "== 4. 前台 =="
 "$ADB" shell dumpsys activity activities 2>/dev/null \
   | grep -iE 'topResumedActivity|mResumedActivity' | head -3
