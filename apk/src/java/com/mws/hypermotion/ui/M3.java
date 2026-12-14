@@ -51,17 +51,28 @@ final class M3 {
     private final Context ctx;
 
     M3(Context ctx) {
+        this(ctx, true);
+    }
+
+    /**
+     * @param dynamic 是否跟随壁纸取色（Monet）。false 时用固定紫调 —— 值都是同一套 M3 角色，
+     *                只是不再向系统要 accent。系统把取色关掉时，「动态」会退成灰的，很难看。
+     */
+    M3(Context ctx, boolean dynamic) {
         this.ctx = ctx;
         dark = (ctx.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        int a1 = sys(ctx, "system_accent1_500", 0xFF6750A4);
-        int a1c = sys(ctx, "system_accent1_100", 0xFFEADDFF);
-        int a3 = sys(ctx, "system_accent3_500", 0xFF7D5260);
+        // Monet：Android 12 起系统按壁纸算出一整套 tonal palette，这里的角色直接对上。
+        // 取不到（旧系统 / 关了取色）就退回固定紫调，颜色关系不变。
+        int a1 = dynamic ? sys(ctx, "system_accent1_500", 0xFF6750A4) : 0xFF6750A4;
+        int a1c = dynamic ? sys(ctx, "system_accent1_100", 0xFFEADDFF) : 0xFFEADDFF;
+        int a3 = dynamic ? sys(ctx, "system_accent3_500", 0xFF7D5260) : 0xFF7D5260;
         if (dark) {
-            background = sys(ctx, "system_neutral1_900", 0xFF141218);
+            background = dynamic ? sys(ctx, "system_neutral1_900", 0xFF141218) : 0xFF141218;
+            // M3E 的「层」更靠色相：surface 带一点点主色，卡片之间才不像纯灰阶。
             surface = blend(background, 0xFFFFFFFF, 0.05f);
-            surfaceHigh = blend(background, 0xFFFFFFFF, 0.10f);
-            onSurface = sys(ctx, "system_neutral1_50", 0xFFE6E0E9);
+            surfaceHigh = blend(surface, a1, 0.10f);
+            onSurface = dynamic ? sys(ctx, "system_neutral1_50", 0xFFE6E0E9) : 0xFFE6E0E9;
             onSurfaceVariant = blend(onSurface, background, 0.40f);
             outline = blend(onSurface, background, 0.72f);
             primary = lighten(a1, 0.35f);
@@ -72,10 +83,10 @@ final class M3 {
             tertiaryContainer = blend(background, a3, 0.40f);
             success = 0xFF5BD98A;
         } else {
-            background = sys(ctx, "system_neutral1_10", 0xFFFEF7FF);
-            surface = sys(ctx, "system_neutral2_50", 0xFFFFFBFE);
-            surfaceHigh = sys(ctx, "system_neutral2_100", 0xFFECE6F0);
-            onSurface = sys(ctx, "system_neutral1_900", 0xFF1D1B20);
+            background = dynamic ? sys(ctx, "system_neutral1_10", 0xFFFEF7FF) : 0xFFFEF7FF;
+            surface = dynamic ? sys(ctx, "system_neutral2_50", 0xFFFFFBFE) : 0xFFFFFBFE;
+            surfaceHigh = blend(background, a1, 0.06f);
+            onSurface = dynamic ? sys(ctx, "system_neutral1_900", 0xFF1D1B20) : 0xFF1D1B20;
             onSurfaceVariant = blend(onSurface, background, 0.30f);
             outline = blend(onSurface, background, 0.62f);
             primary = a1;
@@ -161,7 +172,7 @@ final class M3 {
     LinearLayout card(int color) {
         LinearLayout l = new LinearLayout(ctx);
         l.setOrientation(LinearLayout.VERTICAL);
-        l.setBackground(shape(color, 28));
+        l.setBackground(shape(color, 32));
         l.setPadding(dp(20), dp(8), dp(20), dp(8));
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);

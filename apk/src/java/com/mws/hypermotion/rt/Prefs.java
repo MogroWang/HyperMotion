@@ -34,6 +34,11 @@ public final class Prefs {
     public static final String K_PAUSE_THETA = "pause_theta";
     public static final String K_PAUSE_DELTA = "pause_delta";
     public static final String K_VERBOSE = "verbose";
+    /**
+     * 跟随壁纸取色（Monet / M3E 动态色）。关掉就用固定的紫调 ——
+     * 有些机型把系统取色关掉了，那时候「跟随壁纸」其实是一个很灰的中性色。
+     */
+    public static final String K_DYNAMIC_COLOR = "dynamic_color";
     // ---- 1.3.0 新增：基础设置
     public static final String K_PRESET = "preset";
     public static final String K_SPEED = "speed";
@@ -145,6 +150,12 @@ public final class Prefs {
     public boolean verbose() {
         return bool(K_VERBOSE, false);
     }
+
+    /** 默认跟随壁纸。 */
+    public boolean dynamicColor() {
+        return bool(K_DYNAMIC_COLOR, true);
+    }
+
 
     /** 更新下载是否走 gh-proxy。 */
     public boolean ghProxy() {

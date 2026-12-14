@@ -532,6 +532,35 @@ public final class LayerWatch {
         return new float[]{dsdx * sx, dtdx, dtdy, dsdy * sy};
     }
 
+    /**
+     * 改写 {@code setGeometry(sc, src, dst, orientation)} 的目标帧。
+     *
+     * <p>目标帧是父坐标里的矩形，量纲与位置一致，所以加法偏移可以直接落在它上面 ——
+     * 这条路径以前只观察，等于「看得到、不接管」。HyperOS 的部分窗口过渡正是走它，
+     * 表现就是「上滑/打开都没效果，但日志里 geom 在涨」。源裁剪不能动：那是图层自己的坐标系。
+     *
+     * @return 偏移后的新矩形，null 表示不改写
+     */
+    public android.graphics.Rect patchGeometry(Target target, android.graphics.Rect dst) {
+        if (dst == null) {
+            return null;
+        }
+        long id = target.id;
+        clearIfNeeded(target);
+        if (!additiveOn || !offset.isFor(id)) {
+            return null;
+        }
+        float dx = offset.dx();
+        float dy = offset.dy();
+        if (Math.abs(dx) < 0.5f && Math.abs(dy) < 0.5f) {
+            return null;
+        }
+        android.graphics.Rect r = new android.graphics.Rect(dst);
+        r.offset(Math.round(dx), Math.round(dy));
+        corrections++;
+        return r;
+    }
+
     /** 改写 {@code setScale}。返回 null 表示不动。 */
     public float[] patchScale(Target target, float sx, float sy, long tau) {
         long id = target.id;
@@ -575,12 +604,12 @@ public final class LayerWatch {
         if (hot == null) {
             skips++;
             pending.valid = false;
-            if (real - lastGeometryReal < 80_000_000L) {
-                HLog.w("松手：这段时间只有 setGeometry 写入 —— 过渡走的是目标帧那条路径，"
-                        + "本版不接管它（矩阵偏移套不到目标帧上）");
-            } else {
-                HLog.v("松手：没有正在动的图层，不介入");
-            }
+            // 这一行必须是 INFO：诊断页靠日志回答「松手时到底有没有目标」。以前它在 verbose
+            // 里，默认关着，于是页面永远显示「松手 0 · 还没见到接管」—— 看起来像模块没动，
+            // 实际上只是没打日志。
+            HLog.i("松手：没有正在动的图层｜写入 " + writes
+                    + "（geom " + geometryWrites + " / crop " + cropWrites + "）"
+                    + (real - lastGeometryReal < 80_000_000L ? "｜这段时间只有 setGeometry 写入" : ""));
             return;
         }
         double vx = hot.vx();
@@ -596,8 +625,9 @@ public final class LayerWatch {
         pending.m0scale = hot.scale;
         // 阈值别定太高：一个缓慢的上滑也可能只有 200 px/s，那同样需要交接。
         pending.valid = Math.abs(vx) > 40 || Math.abs(vy) > 40 || Math.abs(vs) > 0.01;
-        HLog.v(String.format("松手 layer=%d：v=(%.0f, %.0f) px/s, vs=%.3f/s, m=(%.1f, %.1f) s=%.3f",
-                hot.id, vx, vy, vs, hot.x, hot.y, hot.scale));
+        HLog.i(String.format("松手 layer=%d v=(%.0f, %.0f) px/s vs=%.3f/s s=%.3f 接管=%s",
+                hot.id, vx, vy, vs, hot.scale,
+                pending.valid ? "等下一帧" : "速度太小，不介入"));
 
         // 接管：打开应用时缩放朝 1 变化、终点已知（全屏）。
         if (takeoverOn && vs > 0.02 && hot.scale < 0.995f) {
@@ -616,6 +646,7 @@ public final class LayerWatch {
         takeover.begin(id, s, x, y, vs * gain, vx * gain, vy * gain, tau, spec,
                 genieOn, viewportW, viewportH, cornerPx, speed);
         takeovers++;
+        HLog.i(String.format("接管起跳 layer=%d s=%.3f vs=%.3f/s（gain %.2f）", id, s, vs, gain));
     }
 
     /**
@@ -803,6 +834,14 @@ public final class LayerWatch {
     }
 
     /** 诊断用的一行摘要。 */
+    /** 一行活动摘要：只在真的有写入时由帧循环打出来，诊断页据此判断「到底有没有动」。 */
+    public String activityLine() {
+        return String.format("活动 写入 %d（geom %d / crop %d）｜松手 %d（无目标 %d）"
+                        + "｜接管 %d｜修正 %d｜Δv %.0f｜图层 %d",
+                writes, geometryWrites, cropWrites, releases, skips, takeovers, corrections,
+                lastDeltaV, tracks.size());
+    }
+
     public String describe() {
         StringBuilder b = new StringBuilder();
         b.append("写入 ").append(writes)

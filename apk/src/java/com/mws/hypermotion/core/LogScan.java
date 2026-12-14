@@ -41,6 +41,16 @@ public final class LogScan {
         public int pid;
         /** 最后一条「写入点：…」。 */
         public String writePoints = "";
+        /** 最后一条「活动 写入 …」—— 运行时的实时计数，比装入那一刻的那行有用得多。 */
+        public String activity = "";
+        /** 从「活动」行解析出来的实时数字；-1 表示还没见过。 */
+        public int liveWrites = -1;
+        public int liveGeom;
+        public int liveCrop;
+        public int liveReleases;
+        public int liveTakeovers;
+        /** 最后一条「松手 …」（不管有没有目标）。 */
+        public String lastRelease = "";
         /** 「system_server 已注入」。 */
         public boolean systemServer;
         /** 「已降级：…」。 */
@@ -188,6 +198,36 @@ public final class LogScan {
             if (legacyLine) {
                 s.legacyWrite = true;
             }
+            if (body.startsWith("活动 写入 ")) {
+                s.activity = body;
+                int[] n = numbersOf(body);
+                if (n.length >= 6) {
+                    // 活动 写入 N（geom G / crop C）｜松手 R（无目标 S）｜接管 K｜修正 …
+                    s.liveWrites = n[0];
+                    s.liveGeom = n[1];
+                    s.liveCrop = n[2];
+                    s.liveReleases = n[3];
+                    s.liveTakeovers = n[5];
+                }
+            }
+            if (body.startsWith("松手")) {
+                s.lastRelease = body;
+            }
+            if (body.startsWith("活动 写入 ")) {
+                s.activity = body;
+                int[] n = numbersOf(body);
+                if (n.length >= 6) {
+                    // 活动 写入 N（geom G / crop C）｜松手 R（无目标 S）｜接管 K｜修正 …
+                    s.liveWrites = n[0];
+                    s.liveGeom = n[1];
+                    s.liveCrop = n[2];
+                    s.liveReleases = n[3];
+                    s.liveTakeovers = n[5];
+                }
+            }
+            if (body.startsWith("松手")) {
+                s.lastRelease = body;
+            }
         }
         return s;
     }
@@ -272,6 +312,29 @@ public final class LogScan {
             }
         }
         return b.toString();
+    }
+
+    /** 行内的所有整数，按出现顺序。用于解析「活动 写入 12（geom 0 / crop 0）…」。 */
+    /** 行内的所有整数，按出现顺序。用于解析「活动 写入 12（geom 0 / crop 0）…」。 */
+    private static int[] numbersOf(String body) {
+        int count = 0;
+        int[] buf = new int[12];
+        int i = 0;
+        while (i < body.length() && count < buf.length) {
+            if (body.charAt(i) >= '0' && body.charAt(i) <= '9') {
+                int v = 0;
+                while (i < body.length() && body.charAt(i) >= '0' && body.charAt(i) <= '9') {
+                    v = v * 10 + (body.charAt(i) - '0');
+                    i++;
+                }
+                buf[count++] = v;
+            } else {
+                i++;
+            }
+        }
+        int[] out = new int[count];
+        System.arraycopy(buf, 0, out, 0, count);
+        return out;
     }
 
     /** 最后 {@code n} 行，换行连接。 */

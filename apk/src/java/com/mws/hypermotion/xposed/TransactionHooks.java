@@ -318,18 +318,27 @@ final class TransactionHooks {
                 };
 
             case GEOMETRY:
-                // 有些过渡把位置/缩放写在源裁剪与目标帧上。这条路径本版只观察
-                // （见 LayerWatch.onGeometry），但它能解释「为什么没效果」。
+                // 有些过渡把位置/缩放写在源裁剪与目标帧上。以前这条路径只观察，等于
+                // 「看得到、不接管」；目标帧是父坐标里的矩形，量纲与位置一致，所以加法偏移
+                // 可以直接落在它上面（见 LayerWatch.patchGeometry）。源裁剪不动。
                 return new Hooks.Body() {
                     public Object intercept(XposedInterface.Chain chain) throws Throwable {
                         SurfaceControl sc = (SurfaceControl) chain.getArg(0);
-                        if (sc != null) {
-                            watch.onGeometry(Sf.layerId(sc),
-                                    (android.graphics.Rect) chain.getArg(1),
-                                    (android.graphics.Rect) chain.getArg(2),
-                                    System.nanoTime());
+                        if (sc == null) {
+                            return chain.proceed();
                         }
-                        return chain.proceed();
+                        long id = Sf.layerId(sc);
+                        long real = System.nanoTime();
+                        android.graphics.Rect src = (android.graphics.Rect) chain.getArg(1);
+                        android.graphics.Rect dst = (android.graphics.Rect) chain.getArg(2);
+                        watch.onGeometry(id, src, dst, real);
+                        target.set(id, sc, chain.getThisObject());
+                        android.graphics.Rect moved = watch.patchGeometry(target, dst);
+                        afterWrite(rt, watch, real);
+                        if (moved == null) {
+                            return chain.proceed();
+                        }
+                        return chain.proceed(new Object[]{sc, src, moved, chain.getArg(3)});
                     }
                 };
 

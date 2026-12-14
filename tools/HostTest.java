@@ -731,6 +731,21 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         check("整体有旧版进程", mix.hasLegacy());
         check("旧版刷屏只留一条", mix.lines.size() == 3, mix.lines.size() + " 条");
 
+        System.out.println("\n18g. 实时活动行：诊断页靠它显示「到底动没动」");
+        String act = "12-15 00:26:01.010 27230 27230 I HyperMotion:"
+                + " 活动 写入 128（geom 0 / crop 0）｜松手 3（无目标 1）｜接管 1｜修正 2｜Δv 120｜图层 4";
+        LogScan.Scan a2 = LogScan.of(act);
+        check("活动行：写入", a2.liveWrites == 128, String.valueOf(a2.liveWrites));
+        check("活动行：geom / crop", a2.liveGeom == 0 && a2.liveCrop == 0);
+        check("活动行：松手", a2.liveReleases == 3, String.valueOf(a2.liveReleases));
+        check("活动行：接管", a2.liveTakeovers == 1, String.valueOf(a2.liveTakeovers));
+        check("活动行：原文保留", a2.activity.startsWith("活动 写入 128"));
+
+        LogScan.Scan a3 = LogScan.of("12-15 00:26:02.000 27230 27230 I HyperMotion:"
+                + " 松手：没有正在动的图层｜写入 3（geom 2 / crop 0）");
+        check("无目标松手也留一行", a3.lastRelease.startsWith("松手：没有正在动"));
+        check("没活动行时不瞎编数字", a3.liveWrites == -1);
+
         System.out.println("\n18f. 收进图标：内容淡出、图标淡入、圆角跟着收");
         // 内容不透明度：拖动阶段必须全实，落地时必须为 0（否则最后一帧还会「啪」地消失）。
         near("p=0 内容全实", WindowPath.contentAlpha(0f), 1.0, 1e-6);

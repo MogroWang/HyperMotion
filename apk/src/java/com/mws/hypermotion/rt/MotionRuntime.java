@@ -76,6 +76,10 @@ public final class MotionRuntime {
     private int errors;
     /** 装入时刻（wall clock）。重启请求据此区分「本次会话之前发出的」与「现在的」。 */
     private final long bootAt = System.currentTimeMillis();
+    /** 上一次打「活动」行时的写入计数与时刻（节流用）。 */
+    private int lastLoggedWrites = -1;
+    private long lastActivityLog;
+
     /** 上一帧的时间戳。多条 Binder 线程会同时调 {@link #tick}，读写都要在这个锁里。 */
     private final Object tickLock = new Object();
     private long lastTick;
@@ -357,6 +361,16 @@ public final class MotionRuntime {
             layerWatch.frame(clock.timeNanos(), now);
             if (layerWatch.busy()) {
                 poke();
+            }
+            // 活动摘要：只要写入计数变了（或还有活儿在跑）就打一行，最多 0.9 s 一次。
+            // 没有这一行，诊断页读到的永远是「装入那一刻」的数字 —— 用户上滑十次，
+            // 页面还写着「松手 0 · 还没见到接管」，看着像模块没动。
+            int w = layerWatch.writes() + layerWatch.geometryWrites() + layerWatch.cropWrites();
+            if ((w != lastLoggedWrites || layerWatch.busy())
+                    && now - lastActivityLog > 900_000_000L) {
+                lastActivityLog = now;
+                lastLoggedWrites = w;
+                HLog.i(layerWatch.activityLine());
             }
         } catch (Throwable t) {
             fail("帧处理异常", t);

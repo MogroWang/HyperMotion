@@ -158,8 +158,23 @@ final class ModuleLog {
             if (scan.degraded.length() > 0) {
                 b.append("已降级：").append(scan.degraded).append('\n');
             }
-            b.append("松手 ").append(scan.releases).append(" 次")
-                    .append(scan.takeoverSeen ? " · 接管跑过" : " · 还没见到接管");
+            if (scan.liveWrites >= 0) {
+                b.append("活动：写入 ").append(scan.liveWrites)
+                        .append("（geom ").append(scan.liveGeom)
+                        .append(" / crop ").append(scan.liveCrop).append("）")
+                        .append("｜松手 ").append(scan.liveReleases)
+                        .append("｜接管 ").append(scan.liveTakeovers);
+                if (scan.liveWrites == 0) {
+                    b.append("\n还没看到任何图层写入 —— 做一次上滑再看");
+                }
+            } else {
+                b.append("松手 ").append(scan.releases).append(" 次")
+                        .append(scan.takeoverSeen ? " · 接管跑过" : " · 还没见到接管");
+                b.append("\n（还没有活动记录：做一次上滑，最多一秒就会有一行）");
+            }
+            if (scan.lastRelease.length() > 0) {
+                b.append('\n').append(scan.lastRelease);
+            }
             return b.toString();
         }
     }

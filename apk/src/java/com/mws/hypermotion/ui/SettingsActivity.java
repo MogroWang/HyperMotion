@@ -2,8 +2,6 @@ package com.mws.hypermotion.ui;
 
 import android.app.Activity;
 import android.app.ActivityManager;
-import android.app.AlertDialog;
-import android.app.ProgressDialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
@@ -80,7 +78,7 @@ public final class SettingsActivity extends Activity {
     private TextView updateProgress;
     private boolean checking;
     private volatile boolean downloading;
-    private ProgressDialog progress;
+    private Sheet progress;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean finishing;
@@ -88,7 +86,7 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
-        m = new M3(this);
+        m = new M3(this, sp != null && sp.getBoolean(Prefs.K_DYNAMIC_COLOR, true));
         sp = getSharedPreferences(Prefs.GROUP, MODE_PRIVATE);
         // 设置页是排查用的入口，它自己崩掉就什么都查不了了：把栈画在屏幕上，
         // 至少能拿到可复现的信息，而不是「点开就闪一下」。
@@ -481,6 +479,19 @@ public final class SettingsActivity extends Activity {
         col.addView(apply);
 
         // ---- 高级设置（折叠）
+        col.addView(m.section("外观"));
+        LinearLayout look = m.card(m.surface);
+        look.addView(m.row("跟随壁纸取色（Monet）", "关掉就用固定的紫调；部分机型关掉系统取色后，"
+                        + "「跟随」会变成很灰的中性色",
+                bool(Prefs.K_DYNAMIC_COLOR, true), new M3.Compound() {
+                    public void onChanged(boolean v) {
+                        // 主题色在 Activity 构造时读一次，改完得重建界面。
+                        sp.edit().putBoolean(Prefs.K_DYNAMIC_COLOR, v).commit();
+                        recreate();
+                    }
+                }));
+        col.addView(look);
+
         col.addView(m.section("高级"));
         LinearLayout adv = m.card(m.surface);
         final LinearLayout body = new LinearLayout(this);
@@ -654,17 +665,26 @@ public final class SettingsActivity extends Activity {
      * 整机。诊断里那句「system_server 还是旧版」对应的就是这个按钮。
      */
     private void confirmReboot() {
-        new AlertDialog.Builder(this)
-                .setTitle("重启手机？")
-                .setMessage("会让 system_server 也换上当前这一版模块代码。"
-                        + "桌面与 SystemUI 也会在这次重启里重新装入。")
-                .setNegativeButton("取消", null)
-                .setPositiveButton("重启", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int w) {
+        // 两步：第一次说清楚会发生什么，第二次才是「真的重启吗」。整机重启是这里最重的操作，
+        // 误触一次就是几十秒黑屏，值一次额外的点击。
+        Sheet.confirm(this, m, "重启手机？",
+                "会让 system_server 也换上当前这一版模块代码。"
+                        + "桌面与 SystemUI 也会在这次重启里重新装入。",
+                "继续", new Runnable() {
+                    public void run() {
+                        confirmRebootAgain();
+                    }
+                }).show();
+    }
+
+    private void confirmRebootAgain() {
+        Sheet.confirm(this, m, "确认重启？",
+                "手机马上重启。未保存的内容会丢失，重启过程大约需要 30 秒。",
+                "确认重启", new Runnable() {
+                    public void run() {
                         reboot();
                     }
-                })
-                .show();
+                }).show();
     }
 
     private void reboot() {
@@ -1054,17 +1074,12 @@ public final class SettingsActivity extends Activity {
                 checked = i;
             }
         }
-        new AlertDialog.Builder(this)
-                .setTitle("下载代理")
-                .setSingleChoiceItems(names, checked, new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface d, int which) {
-                        sp.edit().putString(Prefs.K_GH_PROXY_URL, names[which]).commit();
-                        label.setText("代理前缀 " + UpdateChecker.proxyPrefix(sp) + "（点这里换）");
-                        d.dismiss();
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        Sheet.choice(this, m, "下载代理", names, checked, new M3.IntC() {
+            public void onChanged(int which) {
+                sp.edit().putString(Prefs.K_GH_PROXY_URL, names[which]).commit();
+                label.setText("代理前缀 " + UpdateChecker.proxyPrefix(sp) + "（点这里换）");
+            }
+        }).show();
     }
 
     private void offerUpdate(final UpdateChecker.Release r) {
@@ -1072,23 +1087,14 @@ public final class SettingsActivity extends Activity {
         if (body.length() > 600) {
             body = body.substring(0, 600) + "…";
         }
-        AlertDialog d = new AlertDialog.Builder(this)
-                .setTitle("HyperMotion v" + r.versionName())
-                .setMessage((r.prerelease ? "预发布版本，可能不稳定。\n\n" : "") + body
-                        + "\n\n" + r.date() + (r.size().length() > 0 ? " · " + r.size() : ""))
-                .setNegativeButton("以后", null)
-                .setPositiveButton("下载并安装", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int which) {
+        Sheet.confirm(this, m, "HyperMotion v" + r.versionName(),
+                (r.prerelease ? "预发布版本，可能不稳定。\n\n" : "") + body
+                        + "\n\n" + r.date() + (r.size().length() > 0 ? " · " + r.size() : ""),
+                "下载并安装", new Runnable() {
+                    public void run() {
                         downloadAndInstall(r);
                     }
-                })
-                .create();
-        d.setOnShowListener(new DialogInterface.OnShowListener() {
-            public void onShow(DialogInterface dialog) {
-                styleDialog((AlertDialog) dialog);
-            }
-        });
-        d.show();
+                }).show();
     }
 
     private void showVersionList() {
@@ -1116,10 +1122,9 @@ public final class SettingsActivity extends Activity {
                         if (list.isEmpty()) {
                             return;
                         }
-                        new AlertDialog.Builder(SettingsActivity.this)
-                                .setTitle("版本列表")
-                                .setItems(items, new DialogInterface.OnClickListener() {
-                                    public void onClick(DialogInterface d, int which) {
+                        Sheet.list(SettingsActivity.this, m, "版本列表", items, -1,
+                                new M3.IntC() {
+                                    public void onChanged(int which) {
                                         UpdateChecker.Release x = list.get(which);
                                         if (x.apkUrl == null) {
                                             toast("这一版没有可下载的 APK");
@@ -1127,9 +1132,7 @@ public final class SettingsActivity extends Activity {
                                             downloadAndInstall(x);
                                         }
                                     }
-                                })
-                                .setNegativeButton("关闭", null)
-                                .show();
+                                }).show();
                     }
                 });
             }
@@ -1142,14 +1145,9 @@ public final class SettingsActivity extends Activity {
             return;
         }
         downloading = true;
-        final ProgressDialog pd = new ProgressDialog(this);
-        progress = pd;
-        pd.setTitle("下载 v" + r.versionName());
-        pd.setMessage("准备中…");
-        pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
-        pd.setMax(100);
-        pd.setCancelable(false);
+        final Sheet pd = Sheet.progress(this, m, "下载 v" + r.versionName());
         pd.show();
+        progress = pd;
         new Thread(new Runnable() {
             public void run() {
                 try {
@@ -1159,10 +1157,9 @@ public final class SettingsActivity extends Activity {
                                     ui.post(new Runnable() {
                                         public void run() {
                                             if (fraction < 0) {
-                                                pd.setMessage("下载中…");
+                                                pd.setProgress(-1);
                                             } else {
                                                 pd.setProgress(Math.round(fraction * 100));
-                                                pd.setMessage("已下载 " + Math.round(fraction * 100) + "%");
                                             }
                                         }
                                     });
@@ -1195,16 +1192,13 @@ public final class SettingsActivity extends Activity {
     /** 用系统安装器打开下载好的 APK。 */
     private void install(File f) {
         if (!Env.canInstall(this)) {
-            new AlertDialog.Builder(this)
-                    .setTitle("需要安装权限")
-                    .setMessage("允许 HyperMotion 安装未知应用，然后重新点一次「检查更新」。")
-                    .setNegativeButton("取消", null)
-                    .setPositiveButton("去允许", new DialogInterface.OnClickListener() {
-                        public void onClick(DialogInterface d, int i) {
+            Sheet.confirm(this, m, "需要安装权限",
+                    "允许 HyperMotion 安装未知应用，然后重新点一次「检查更新」。",
+                    "去允许", new Runnable() {
+                        public void run() {
                             Env.openInstallPermission(SettingsActivity.this);
                         }
-                    })
-                    .show();
+                    }).show();
             return;
         }
         Uri u = ApkProvider.uriFor(f.getName());
@@ -1234,22 +1228,12 @@ public final class SettingsActivity extends Activity {
                 + "屏幕会黑一两秒，正在进行的操作会中断。\n\n"
                 + "system_server 里的那部分（窗口过渡）要重启手机才生效。";
         String root = rootLine();
-        AlertDialog d = new AlertDialog.Builder(this)
-                .setTitle("重启作用域？")
-                .setMessage(msg + "\n\n" + root)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("重启", new DialogInterface.OnClickListener() {
-                    public void onClick(DialogInterface dialog, int which) {
+        Sheet.confirm(this, m, "重启作用域？", msg + "\n\n" + root, "重启",
+                new Runnable() {
+                    public void run() {
                         restartScope();
                     }
-                })
-                .create();
-        d.setOnShowListener(new DialogInterface.OnShowListener() {
-            public void onShow(DialogInterface dialog) {
-                styleDialog((AlertDialog) dialog);
-            }
-        });
-        d.show();
+                }).show();
     }
 
     private String rootLine() {
@@ -1413,11 +1397,8 @@ public final class SettingsActivity extends Activity {
     protected void onDestroy() {
         ui.removeCallbacksAndMessages(null);
         // 下载还开着就退出页面时，别把对话框挂在已销毁的 Activity 上。
-        if (progress != null && progress.isShowing()) {
-            try {
-                progress.dismiss();
-            } catch (Throwable ignored) {
-            }
+        if (progress != null && progress.showing()) {
+            progress.dismiss();
         }
         super.onDestroy();
     }
@@ -1502,14 +1483,6 @@ public final class SettingsActivity extends Activity {
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
         } catch (Throwable t) {
             toast("没有可用的浏览器");
-        }
-    }
-
-    private void styleDialog(AlertDialog d) {
-        try {
-            d.getButton(DialogInterface.BUTTON_POSITIVE).setTextColor(m.primary);
-            d.getButton(DialogInterface.BUTTON_NEGATIVE).setTextColor(m.onSurfaceVariant);
-        } catch (Throwable ignored) {
         }
     }
 

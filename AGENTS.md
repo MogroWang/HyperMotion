@@ -77,7 +77,11 @@ apk/
       M3                    M3E 设计系统：颜色角色、滑块、开关、分段、悬浮导航
       SettingsActivity      设置 / 诊断 / 关于三页
       MotionPreview         手感页顶部的循环预览（可暂停；只复用 core 的弹簧与曲线）
+      Sheet                 自定义底部弹窗（confirm / choice / list / progress）
+      Sheet                 自定义底部弹窗（confirm / choice / list / progress）
       MotionPreview         手感页顶部的循环预览（可暂停；只复用 core 的弹簧与曲线）
+      Sheet                 自定义底部弹窗（confirm / choice / list / progress）
+      Sheet                 自定义底部弹窗（confirm / choice / list / progress）
       DemoActivity          演示的外壳（情境条、三个开关、返回）
       DemoView              演示本体：进度驱动的窗口、24 行变形、脚本与实操
       UpdateChecker         GitHub Release 查询、gh-proxy、下载
@@ -86,7 +90,7 @@ apk/
       ModuleLog             用 root 读 logcat（不带 -t），交给 core/LogScan 解析
       Env / RootShell       环境检测（root / 框架 / 安装权限）与 su
 tools/
-  HostTest.java             主机断言（198 项）
+  HostTest.java             主机断言（205 项）
   version.py                版本解析、versionCode、发布类型、CHANGELOG 抽取
   verify_motion.py          独立重算文章里的数（46 项）
   fakes/                    假的事务类型（分类表按简单名匹配）
@@ -216,6 +220,16 @@ docs/                       架构对照、HyperOS 3 适配笔记
   「写入点：认出 N 个 … 挂上 M 个」。用户报「没效果」时先看这一行 ——
   但**必须按进程看**（`LogScan.Proc.writePoints`）：system_server 可能还停在初始值
   「本进程还没认领」，取全日志最后一条会把桌面认领成功的数字盖掉。
+- **诊断依赖的日志必须是 INFO。** 松手（无论有没有目标）与每秒一条的「活动 写入 …」都在
+  `HLog.i`：默认 verbose 关着，写进 `HLog.v` 等于诊断页永远读不到 —— 上一版页面一直写
+  「松手 0 · 还没见到接管」就是因为它打了 verbose。新增任何「页面要显示的计数」时先确认级别。
+- **`setGeometry` 的目标帧也接受加法偏移**（`LayerWatch.patchGeometry`）。这条路径以前只观察，
+  于是「geom 在涨、画面不动」。源裁剪（`src`）是图层自己的坐标系，**绝不能**一起平移。
+- **诊断依赖的日志必须是 INFO。** 松手（无论有没有目标）与每秒一条的「活动 写入 …」都在
+  `HLog.i`：默认 verbose 关着，写进 `HLog.v` 等于诊断页永远读不到 —— 上一版页面一直写
+  「松手 0 · 还没见到接管」就是因为它打了 verbose。新增任何「页面要显示的计数」时先确认级别。
+- **`setGeometry` 的目标帧也接受加法偏移**（`LayerWatch.patchGeometry`）。这条路径以前只观察，
+  于是「geom 在涨、画面不动」。源裁剪（`src`）是图层自己的坐标系，**绝不能**一起平移。
 - **`LayerWatch` 的共享状态必须并发安全。** 写入点在 Binder 线程上跑（system_server 里每条事务
   一个线程），帧推进可能在另一条线程上。上一版 `tracks` 是普通 `HashMap`，真机上直接抛
   `ConcurrentModificationException` 在 `recycleStale` 里 —— 一帧作废，表现是「挂上了却什么都不动」。
@@ -267,13 +281,25 @@ docs/                       架构对照、HyperOS 3 适配笔记
   一条缓动曲线 —— 预览与真机不一致比没有预览更糟。response 由「动画速度」滑块换算
   （`0.42 / speed`），暂停只停 `postInvalidateOnAnimation`，不清进度。
 - **「通过」用 `M3.success`（绿）**，不要用主题主色：主色是紫的，一眼看不出「这项没问题」。
+- **弹窗一律用 `ui/Sheet`，不要用 `AlertDialog` / `ProgressDialog`。** 原生弹窗和 M3E 是两套
+  视觉（直角、系统按钮、灰底）。`Sheet` 提供 `confirm` / `choice` / `list` / `progress`，
+  都是底部圆角卡 + 推入动画；整机重启这类重操作要**两次确认**。
+- **主题跟随壁纸（Monet）**：`M3(ctx, dynamic)` 里的 `dynamic` 来自 `Prefs.K_DYNAMIC_COLOR`，
+  改完要 `recreate()`（主题色只在 Activity 构造时读一次）。关掉退回固定紫调，
+  角色关系不变 —— 新增颜色时不要绕开 `M3` 直接写十六进制。
+- **弹窗一律用 `ui/Sheet`，不要用 `AlertDialog` / `ProgressDialog`。** 原生弹窗和 M3E 是两套
+  视觉（直角、系统按钮、灰底）。`Sheet` 提供 `confirm` / `choice` / `list` / `progress`，
+  都是底部圆角卡 + 推入动画；整机重启这类重操作要**两次确认**。
+- **主题跟随壁纸（Monet）**：`M3(ctx, dynamic)` 里的 `dynamic` 来自 `Prefs.K_DYNAMIC_COLOR`，
+  改完要 `recreate()`（主题色只在 Activity 构造时读一次）。关掉退回固定紫调，
+  角色关系不变 —— 新增颜色时不要绕开 `M3` 直接写十六进制。
 
 ---
 
 ## 八、测试与构建
 
 ```sh
-./tools/host_test.sh          # Java 198 项 + Python 46 项 + 版本号 6 组
+./tools/host_test.sh          # Java 205 项 + Python 46 项 + 版本号 6 组
 ./apk/build.sh                # 出包（调试签名，指纹会核对）
 ./apk/build.sh --version      # 只打印「版本名 versionCode」，CI 与测试用它核对
 python3 tools/version.py selftest

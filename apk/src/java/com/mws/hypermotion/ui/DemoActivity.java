@@ -43,7 +43,8 @@ public final class DemoActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         try {
-            m = new M3(this);
+            m = new M3(this, getSharedPreferences(Prefs.GROUP, MODE_PRIVATE)
+                    .getBoolean(Prefs.K_DYNAMIC_COLOR, true));
         } catch (Throwable t) {
             android.util.Log.e("HyperMotion", "演示页初始化失败", t);
             setContentView(fallback(t));
