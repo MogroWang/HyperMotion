@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+#
+# 在连着 adb 的设备/模拟器上做一次「打开设置页」的冒烟：
+#
+#   ./tools/smoke.sh
+#
+# 它会：
+#   1. 造一个包名 org.lsposed.manager 的空壳并装上去 —— 验证 <queries> 的包可见性；
+#   2. 装 out/HyperMotion.apk，启动设置页；
+#   3. 打一份界面文字（uiautomator）、前台 Activity、进程号、崩溃缓冲；
+#   4. 截图到 out/smoke.png。
+#
+# 为什么要这个：本机没有设备时，onCreate 里的异常只能靠真机 logcat 才知道。
+set -uo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
+BT="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1)"
+AJAR="$(ls -d "$SDK"/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -1)"
+ADB="$SDK/platform-tools/adb"
+PKG=com.mws.hypermotion
+
+if [ -z "${BT:-}" ] || [ -z "${AJAR:-}" ]; then
+  echo "找不到 build-tools / android.jar（SDK=$SDK）" >&2
+  exit 1
+fi
+if ! "$ADB" get-state >/dev/null 2>&1; then
+  echo "没有可用的设备（adb devices 是空的）" >&2
+  exit 1
+fi
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+echo "== 1. 造一个假的管理器包（org.lsposed.manager）=="
+# 清单一行写完：aapt2 不关心换行。
+printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.lsposed.manager"><application android:label="LSPosed (fake)" /></manifest>' \
+  > "$TMP/AndroidManifest.xml"
+"$BT/aapt2" link -o "$TMP/fake.unsigned.apk" -I "$AJAR" \
+  --manifest "$TMP/AndroidManifest.xml" --min-sdk-version 30 --target-sdk-version 35
+"$BT/zipalign" -f 4 "$TMP/fake.unsigned.apk" "$TMP/fake.aligned.apk"
+"$BT/apksigner" sign --key "$ROOT/apk/keys/debug-key.pk8" \
+  --cert "$ROOT/apk/keys/debug-cert.pem" --out "$TMP/fake.apk" "$TMP/fake.aligned.apk"
+"$ADB" install -r "$TMP/fake.apk" || echo "（假管理器没装上，包可见性这条验不了）"
+
+echo "== 2. 装 HyperMotion 并启动设置页 =="
+"$ADB" install -r "$ROOT/out/HyperMotion.apk" || exit 1
+"$ADB" logcat -c || true
+"$ADB" shell am start -W -n "$PKG/.ui.SettingsActivity" || true
+sleep 10
+
+echo "== 3. 界面文字 =="
+"$ADB" shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+"$ADB" shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' \
+  | grep -oE 'text="[^"]*(LSPosed|注入|没找到|运行环境)[^"]*"' | head -8
+
+echo "== 4. 前台 =="
+"$ADB" shell dumpsys activity activities 2>/dev/null \
+  | grep -iE 'topResumedActivity|mResumedActivity' | head -3
+
+echo "== 5. 进程 =="
+"$ADB" shell pidof "$PKG" || echo "NO_PROCESS"
+
+echo "== 6. 崩溃缓冲 =="
+"$ADB" logcat -d -b crash -v threadtime
+
+echo "== 7. AndroidRuntime / HyperMotion =="
+"$ADB" logcat -d -v threadtime -s AndroidRuntime:E HyperMotion:V ActivityManager:E | tail -40
+
+echo "== 8. 截图 =="
+mkdir -p "$ROOT/out"
+"$ADB" exec-out screencap -p > "$ROOT/out/smoke.png" 2>/dev/null || true
+ls -l "$ROOT/out/smoke.png" 2>/dev/null || echo "（截图没拿到）"

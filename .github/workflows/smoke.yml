@@ -47,45 +47,12 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -no-audio -no-boot-anim -camera-back none -camera-front none
-          script: |
-            set +e
-            # 造一个包名叫 org.lsposed.manager 的空壳，验证 <queries> 真的能看见它。
-            # 没有这一条时，Android 11+ 的包可见性会让 App 报「没找到 LSPosed」。
-            BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
-            mkdir -p /tmp/fakemgr
-            printf '%s\n' '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.lsposed.manager"><application android:label="LSPosed (fake)" /></manifest>' > /tmp/fakemgr/AndroidManifest.xml
-            "$BT/aapt2" link -o /tmp/fakemgr.unsigned.apk \
-              -I "$ANDROID_HOME/platforms/android-35/android.jar" \
-              --manifest /tmp/fakemgr/AndroidManifest.xml \
-              --min-sdk-version 30 --target-sdk-version 35
-            "$BT/zipalign" -f 4 /tmp/fakemgr.unsigned.apk /tmp/fakemgr.aligned.apk
-            "$BT/apksigner" sign --key apk/keys/debug-key.pk8 --cert apk/keys/debug-cert.pem \
-              --out /tmp/fakemgr.apk /tmp/fakemgr.aligned.apk
-            adb install -r /tmp/fakemgr.apk
-
-            adb install -r out/HyperMotion.apk
-            adb logcat -c
-            adb shell am start -W -n com.mws.hypermotion/.ui.SettingsActivity
-            sleep 12
-            echo "===== 运行环境文字 ====="
-            adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
-            adb shell cat /sdcard/ui.xml | tr '>' '\n' | grep -oE 'text="[^"]*(LSPosed|注入|没找到)[^"]*"' | head
-            echo "===== 前台 ====="
-            adb shell dumpsys activity activities | grep -iE 'topResumedActivity|mResumedActivity' | head -3
-            echo "===== 进程 ====="
-            adb shell pidof com.mws.hypermotion || echo "NO_PROCESS"
-            echo "===== 崩溃缓冲 ====="
-            adb logcat -d -b crash -v threadtime
-            echo "===== AndroidRuntime / HyperMotion ====="
-            adb logcat -d -v threadtime -s AndroidRuntime:E HyperMotion:V ActivityManager:E
-            echo "===== 截图 ====="
-            adb exec-out screencap -p > /tmp/hypermotion.png
-            ls -l /tmp/hypermotion.png
+          script: bash tools/smoke.sh
 
       - name: 上传截图
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: smoke-screenshot
-          path: /tmp/hypermotion.png
+          path: out/smoke.png
           if-no-files-found: warn
