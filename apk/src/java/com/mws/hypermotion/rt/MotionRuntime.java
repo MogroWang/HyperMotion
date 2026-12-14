@@ -44,16 +44,15 @@ public final class MotionRuntime {
     private static final String PROP_SF_PATCHED = "persist.hypermotion.sf";
 
     /**
-     * 进程级存活的写入间隔。
+     * 轮询「设置页有没有请求重启本进程」的间隔。
      *
-     * <p>它和「帧心跳」是两件事，必须分开：帧心跳只在帧循环真的跑过时才写，而帧循环只由触摸
-     * 点火 —— 空闲设备上一个心跳都没有。把两者合成一个键，就会让「没注入」与「注入了但一次
-     * 没动」在诊断页上长得一模一样，旧版的「勾了作用域却没心跳」正是这么误判出来的。
+     * <p>这里<b>不再</b>把诊断写进远程设置：注入进程拿到的 {@code getRemotePreferences()}
+     * 是只读实现，{@code edit()} 会抛 {@code UnsupportedOperationException}。旧版把
+     * 「装入 / 存活 / 最后一帧」往那儿写，等于写进一个永远不存在的通道 —— 模块明明在跑，
+     * 设置页却永远显示「未装入」。现在诊断只走日志（见 {@code ui/ModuleLog}），
+     * 这条线程只负责读重启请求。
      */
-    private static final long ALIVE_PERIOD_MS = 2_000L;
-
-    /** 两个来源（帧、存活定时器）都会写诊断，别在同一秒里重复落盘。 */
-    private static final long DIAG_GUARD_MS = 900L;
+    private static final long WATCH_PERIOD_MS = 2_000L;
 
     private static MotionRuntime instance;
 
@@ -75,9 +74,7 @@ public final class MotionRuntime {
     private final String diagBase;
 
     private int errors;
-    private long lastDiag;
-    private long lastAliveMs;
-    /** 装入时刻（wall clock）。诊断页据此区分「从未装入」与「装入过」。 */
+    /** 装入时刻（wall clock）。重启请求据此区分「本次会话之前发出的」与「现在的」。 */
     private final long bootAt = System.currentTimeMillis();
     private long lastTick;
     private boolean degraded;
@@ -143,43 +140,36 @@ public final class MotionRuntime {
             }
         });
 
-        // 装入即留痕。没有这一步，诊断页拿到的是一个空的 prefs：究竟「模块没进来」还是
-        // 「进来了但还没动过」完全没有区别，而这两种情况的修法相反。
-        scheduleAlive();
+        // 只轮询重启请求；诊断走日志，见类注释。
+        scheduleWatcher();
     }
 
     /**
-     * 每 {@link #ALIVE_PERIOD_MS} 写一次「进程还活着」，第一次立刻写。
+     * 每 {@link #WATCH_PERIOD_MS} 读一次「设置页请求重启本进程」。
      *
-     * <p>为什么不能只在 {@link #onFrame} 里写：帧循环的空闲窗口只有 1.2 s，没有触摸就没有帧。
-     * 这个定时器在设置页打开诊断时给出「装入于 X 前、最后一秒还活着」，与「跑过帧」分开呈现。
-     *
-     * <p>为什么是自己开线程而不是主线程 {@code Handler}：远程设置是框架侧的 IPC，写一次可能
-     * 等几毫秒到几十毫秒。手势开始前的主线程不该为诊断付这个钱（文章「触摸按下」那一节）。
-     * 它也不该拖住 {@code system_server} 的主线程。
+     * <p>用独立线程而不是主线程 {@code Handler}：远程设置是框架侧的 IPC，读一次可能等几毫秒；
+     * 手势开始前的主线程不该为它付钱（文章「触摸按下」那一节），system_server 的主线程更不该。
      */
-    private void scheduleAlive() {
+    private void scheduleWatcher() {
         try {
             Thread t = new Thread(new Runnable() {
                 public void run() {
-                    publishAlive();
                     while (true) {
                         try {
-                            Thread.sleep(ALIVE_PERIOD_MS);
+                            Thread.sleep(WATCH_PERIOD_MS);
                         } catch (InterruptedException e) {
                             return;
                         }
-                        publishAlive();
                         if (honorRestartRequest()) {
                             return;
                         }
                     }
                 }
-            }, "HyperMotion-diag");
+            }, "HyperMotion-watch");
             t.setDaemon(true);
             t.start();
         } catch (Throwable t) {
-            HLog.w("存活线程起不来，诊断只剩帧心跳：" + t);
+            HLog.w("重启请求的轮询线程起不来：" + t);
         }
     }
 
@@ -212,15 +202,10 @@ public final class MotionRuntime {
             if (target != null && target.length() > 0 && !target.equals(kind.pkg)) {
                 return false;
             }
-            HLog.w("按设置页的请求重启进程 " + kind.pkg + "（" + (System.currentTimeMillis() - req)
+            HLog.w("按设置页的请求重启进程 " + diagBase + "（" + (System.currentTimeMillis() - req)
                     + " ms 前发出的）");
-            // 把请求标记为已消费：万一系统把本进程拉起来之后 prefs 还没来得及清，
-            // 新进程的 bootAt 已经比它新，条件自然不成立，不会反复自杀。
-            try {
-                sp.edit().putLong(Prefs.K_RESTART, 0L).commit();
-            } catch (Throwable ignored) {
-                // 写不进去也没关系：bootAt 已经把它挡在外面了。
-            }
+            // 不用把请求清掉：远程设置本来就写不进去；新进程的 bootAt 已经比它新，
+            // 条件自然不成立，不会反复自杀。
             try {
                 Thread.sleep(150);
             } catch (InterruptedException ignored) {
@@ -238,7 +223,7 @@ public final class MotionRuntime {
     public static synchronized MotionRuntime setup(Kind kind, SharedPreferences remote) {
         if (instance == null) {
             instance = new MotionRuntime(kind, remote);
-            HLog.i("装入 " + kind.pkg + "（HyperOS " + instance.hyperOs + "，Android "
+            HLog.i("装入 " + instance.diagBase + "（HyperOS " + instance.hyperOs + "，Android "
                     + Build.VERSION.SDK_INT + "，总开关 "
                     + (instance.prefs.enabled() ? "开" : "关") + "，加法偏移 "
                     + (instance.additiveOn() ? "开" : "关")
@@ -356,10 +341,6 @@ public final class MotionRuntime {
             }
         } catch (Throwable t) {
             fail("帧处理异常", t);
-        } finally {
-            // 必须在 finally 里：原来它在 try 的末尾，于是「每帧都抛」的那种故障会在
-            // 第一次异常就把诊断一起带走 —— 页面显示「未检测到心跳」，指向的却是错的原因。
-            diagTick(System.nanoTime());
         }
     }
 
@@ -383,10 +364,6 @@ public final class MotionRuntime {
         return writePoints;
     }
 
-    private String key(String name) {
-        return "diag." + diagBase + "." + name;
-    }
-
     /** 诊断键前缀：主进程用包名，子进程用进程名（见 {@link #diagBase}）。 */
     private static String diagBase(Kind kind) {
         String proc = "";
@@ -407,67 +384,6 @@ public final class MotionRuntime {
         return kind.pkg;
     }
 
-    /**
-     * 每秒把「跑过一帧」写进远程设置。
-     *
-     * <p>这是「开了没效果」唯一能被证伪的办法：注入进程在桌子那头，用户在手机这头。
-     * 把「看到了多少次图层写入、松手几次、修正几次、Δv 多大」写进设置界面能读到的地方，
-     * 才能区分三种完全不同的情况 —— 没注入、注入了但看不到写入、看到了但 Δv 本来就接近 0。
-     */
-    private void diagTick(long nanoNow) {
-        if (nanoNow - lastDiag < 1_000_000_000L) {
-            return;
-        }
-        lastDiag = nanoNow;
-        SharedPreferences sp = prefs.raw();
-        if (sp == null) {
-            return;
-        }
-        long now = System.currentTimeMillis();
-        try {
-            sp.edit()
-                    .putLong(key("beat"), now)
-                    .putLong(key("boot"), bootAt)
-                    .putString(key("text"), report())
-                    .apply();
-        } catch (Throwable t) {
-            // 远程设置不可写时静默失败，不影响功能。
-            HLog.v("心跳写不进去：" + t);
-        }
-    }
-
-    /**
-     * 进程级存活：装入时一次，之后每 {@link #ALIVE_PERIOD_MS} 一次，与帧无关。
-     *
-     * <p>实测 {@code apply()} 的结果没有返回值，写失败也无从得知，所以这里用 {@code commit()}
-     * 并把结果记进日志 —— 「有心跳说明注入成功」这句话只有在写入真的成功时才成立。
-     */
-    private void publishAlive() {
-        long now = System.currentTimeMillis();
-        if (lastAliveMs != 0 && now - lastAliveMs < DIAG_GUARD_MS) {
-            return;
-        }
-        lastAliveMs = now;
-        SharedPreferences sp = prefs.raw();
-        if (sp == null) {
-            HLog.w("框架没给远程设置，诊断心跳写不出去（功能不受影响）");
-            return;
-        }
-        String err = degraded
-                ? (degradedReason + "（连续 " + errors + " 次异常，已降级为旁路）")
-                : (errors > 0 ? ("已记录 " + errors + " 次异常") : "");
-        try {
-            sp.edit()
-                    .putLong(key("boot"), bootAt)
-                    .putLong(key("alive"), now)
-                    .putString(key("err"), err)
-                    .putString(key("text"), report())
-                    .commit();
-        } catch (Throwable t) {
-            HLog.w("存活写不进去：" + t);
-        }
-    }
-
     /** 出错时降级：所有改写立刻停掉，只留旁路记录。 */
     public void fail(String what, Throwable t) {
         errors++;
@@ -483,10 +399,6 @@ public final class MotionRuntime {
             }
             HLog.w("连续 " + errors + " 次异常，已降级为旁路（效果等同未修改的系统）");
         }
-        // 降级之后帧回调已经停了，再不在这里落盘就只剩「没心跳」这一条线索 ——
-        // 降级原因必须能被设置页读到，否则用户只能看到一句误导的「模块没启用」。
-        lastAliveMs = 0;
-        publishAlive();
     }
 
     public boolean degraded() {

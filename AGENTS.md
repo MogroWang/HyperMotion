@@ -176,7 +176,12 @@ docs/                       架构对照、HyperOS 3 适配笔记
   空闲设备上没有 `beat` 是正常的 —— 帧循环只在被 poke 之后 1.2 s 内续帧。
   **不要**把它们合回一个键。
 - **`diagTick` 必须在 `finally` 里。** 否则每帧都抛的故障会在第一次异常就把诊断带走。
-- **写入点认领情况写进诊断**：`MotionRuntime.noteWritePoints`，`report()` 里有一行
+- **注入侧不能写远程设置。** `getRemotePreferences()` 在注入进程里是**只读**实现，
+  `edit()` 会抛 `UnsupportedOperationException`。旧版把「装入 / 存活 / 最后一帧」写回 prefs，
+  等于写进一个不存在的通道：模块在跑，设置页也永远显示「未装入」。诊断只走日志
+  （`HLog` → logcat），设置页用 `ui/ModuleLog` 执行 `su -c logcat -d -s HyperMotion:V` 读回来。
+  **不要**在 `rt/` 里再出现 `sp.edit()`；`Prefs.raw()` 只读。
+- **写入点认领情况写进诊断**：`MotionRuntime.noteWritePoints`，日志里有一行
   「写入点：认出 N 个 … 挂上 M 个」。用户报「没效果」时先看这一行。
 - **root 探测不要用 `canExecute()` 预筛**。每条候选都真的 exec 一次，errno 留在
   `RootShell.Result.trail` 里；子进程的 `PATH` 要显式加上各家 su 的目录。
@@ -214,6 +219,12 @@ docs/                       架构对照、HyperOS 3 适配笔记
   `setOnApplyWindowInsetsListener`）。不要写死状态栏高度。
 - **返回**：Android 13+ 用 `OnBackInvokedDispatcher`，旧版仍走 `onBackPressed`（两者都留着，
   minSdk 34 但别假设只有一条路径）。返回先淡出再 `finish()`。
+- **界面动效**：页签切换（`SettingsActivity#show`）、按钮按压（`M3#press`）、滑块读数
+  （`M3#slider`）都用 `ViewPropertyAnimator`，150–200 ms。不引动画库；数值格式与动效参数
+  都收在 `M3` 里，新增控件照这个来。
+- **界面动效**：页签切换（`SettingsActivity#show`）、按钮按压（`M3#press`）、滑块读数
+  （`M3#slider`）都用 `ViewPropertyAnimator`，150–200 ms。不引动画库；数值格式与动效参数
+  都收在 `M3` 里，新增控件照这个来。
 
 ---
 

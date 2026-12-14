@@ -225,6 +225,17 @@ final class M3 {
     /** 滑块 + 数值；M3E 的滑块是「粗轨道 + 药丸拇指」。 */
     View slider(String title, String sub, float value, float min, float max,
                 String unit, float scale, final FloatC c) {
+        return slider(title, sub, value, min, max, unit, scale, 0, c);
+    }
+
+    /**
+     * 同上，{@code decimals} 控制显示的小数位。
+     *
+     * <p>速度是 1.00×，不是 100×：{@code scale} 只负责把 0..1 的滑块值映射成「看起来的数」，
+     * 显示几位小数是另一件事。以前用 {@code Math.round(v * scale)} 一把梭，1.0 就显示成 100。
+     */
+    View slider(String title, String sub, float value, float min, float max,
+                String unit, float scale, int decimals, final FloatC c) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(0, dp(14), 0, dp(16));
@@ -234,7 +245,7 @@ final class M3 {
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(title(title), new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        final TextView read = text(Math.round(value * scale) + unit, 13, primary, 600);
+        final TextView read = text(format(value * scale, decimals) + unit, 13, primary, 600);
         read.setBackground(shape(primaryContainer, 999));
         read.setPadding(dp(10), dp(3), dp(10), dp(3));
         head.addView(read);
@@ -257,7 +268,12 @@ final class M3 {
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {
                 float v = min + (max - min) * (p / 1000f);
-                read.setText(Math.round(v * scale) + unit);
+                read.setText(format(v * scale, decimals) + unit);
+                // 数值动一下：轻微放大再回弹，手指拖动时「读数在跟手」这件事才看得见。
+                read.animate().cancel();
+                read.setScaleX(1.10f);
+                read.setScaleY(1.10f);
+                read.animate().scaleX(1f).scaleY(1f).setDuration(150).start();
                 if (fromUser && c != null) {
                     c.onChanged(v);
                 }
@@ -275,6 +291,13 @@ final class M3 {
 
     interface FloatC {
         void onChanged(float v);
+    }
+
+    static String format(float v, int decimals) {
+        if (decimals <= 0) {
+            return String.valueOf(Math.round(v));
+        }
+        return String.format(java.util.Locale.US, "%." + decimals + "f", v);
     }
 
     interface IntC {
@@ -364,6 +387,7 @@ final class M3 {
         t.setBackground(shape(bg, 999));
         t.setPadding(dp(22), dp(13), dp(22), dp(13));
         t.setOnClickListener(l);
+        press(t);
         return t;
     }
 
@@ -374,7 +398,35 @@ final class M3 {
         t.setPadding(dp(14), dp(11), dp(14), dp(11));
         t.setBackground(shape(surfaceHigh, 999));
         t.setOnClickListener(l);
+        press(t);
         return t;
+    }
+
+    /**
+     * 按下去缩小一点、松手弹回。
+     *
+     * <p>返回 false 是关键：监听器只负责看事件，点击照常派发。用 {@link View#animate()} 而不是
+     * 自绘，是因为这里要的只是「有反应」，不必为一次点击再起一套弹簧。
+     */
+    private void press(final View v) {
+        v.setOnTouchListener(new View.OnTouchListener() {
+            public boolean onTouch(View view, android.view.MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case android.view.MotionEvent.ACTION_DOWN:
+                        view.animate().cancel();
+                        view.animate().scaleX(0.96f).scaleY(0.96f).setDuration(90).start();
+                        break;
+                    case android.view.MotionEvent.ACTION_UP:
+                    case android.view.MotionEvent.ACTION_CANCEL:
+                        view.animate().cancel();
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(160).start();
+                        break;
+                    default:
+                        break;
+                }
+                return false;
+            }
+        });
     }
 
     /** 小节标题。 */
@@ -452,6 +504,13 @@ final class M3 {
                 boolean on = i == selected;
                 items[i].setBackground(m.shape(on ? m.primaryContainer : m.surface, 20));
                 items[i].setTextColor(on ? m.onPrimaryContainer : m.onSurfaceVariant);
+                // 选中的那个轻轻「鼓」起来，切换页签时视线知道停在哪。
+                items[i].animate().cancel();
+                items[i].animate()
+                        .scaleX(on ? 1f : 0.95f)
+                        .scaleY(on ? 1f : 0.95f)
+                        .setDuration(160)
+                        .start();
             }
         }
     }

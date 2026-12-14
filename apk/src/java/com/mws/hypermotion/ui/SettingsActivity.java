@@ -64,6 +64,11 @@ public final class SettingsActivity extends Activity {
     /** 上一次「重启作用域」的完整结果（Toast 装不下，放进诊断页）。 */
     private String lastRestart;
 
+    /** 模块日志（root 读出的 logcat）——诊断的唯一可信来源。 */
+    private ModuleLog.Snapshot log;
+    private boolean logReading;
+    private TextView logView;
+
     private TextView updateStatus;
     private TextView updateProgress;
     private boolean checking;
@@ -227,8 +232,14 @@ public final class SettingsActivity extends Activity {
         return root;
     }
 
-    /** 切换页签。 */
+    /**
+     * 切换页签。
+     *
+     * <p>方向感：往左边的页签切，新页从右边推进来；往右边切则反过来。动画只做「进入」——
+     * 旧页直接移除，不做交叉淡出，两个纯色页面叠在一起反而会闪。
+     */
     private void show(int index) {
+        int from = tab;
         tab = index;
         if (nav != null) {
             nav.select(index);
@@ -237,6 +248,15 @@ public final class SettingsActivity extends Activity {
         View page = index == 0 ? settingsPage() : index == 1 ? diagPage() : aboutPage();
         content.addView(page, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        float dx = m.dpf(index >= from ? 22f : -22f);
+        page.setAlpha(0f);
+        page.setTranslationX(dx);
+        page.animate()
+                .alpha(1f)
+                .translationX(0f)
+                .setDuration(200)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator())
+                .start();
     }
 
     /** 每一页的外壳：滚动 + 统一的内边距。 */
@@ -379,7 +399,7 @@ public final class SettingsActivity extends Activity {
         basic.addView(m.divider());
 
         basic.addView(m.slider("动画速度", "整体快慢。越大越快，1.00× 是默认值",
-                flt(Prefs.K_SPEED, 1f), 0.6f, 1.6f, "×", 100f, new M3.FloatC() {
+                flt(Prefs.K_SPEED, 1f), 0.6f, 1.6f, "×", 1f, 2, new M3.FloatC() {
                     public void onChanged(float v) {
                         wFloat(Prefs.K_SPEED, v);
                     }
@@ -387,7 +407,7 @@ public final class SettingsActivity extends Activity {
         basic.addView(m.divider());
         basic.addView(m.slider("跟手强度", "松手时交给弹簧的速度占「窗口在屏幕上的速度」的比例。"
                         + "0% 就是系统原来的曲线",
-                flt(Prefs.K_VELOCITY_GAIN, 1f), 0f, 1.5f, "%", 100f, new M3.FloatC() {
+                flt(Prefs.K_VELOCITY_GAIN, 1f), 0f, 1.5f, "%", 100f, 0, new M3.FloatC() {
                     public void onChanged(float v) {
                         wFloat(Prefs.K_VELOCITY_GAIN, v);
                     }
@@ -473,28 +493,28 @@ public final class SettingsActivity extends Activity {
                 }));
         body.addView(m.divider());
         body.addView(m.slider("位置 response", "窗口中心。静止松手时 ω ≈ 1.58λ",
-                flt(Prefs.K_POS_RESPONSE, 0.35f), 0.15f, 0.6f, " ms", 1000f, new M3.FloatC() {
+                flt(Prefs.K_POS_RESPONSE, 0.35f), 0.15f, 0.6f, " ms", 1000f, 0, new M3.FloatC() {
                     public void onChanged(float v) {
                         wCustom(Prefs.K_POS_RESPONSE, v);
                     }
                 }));
         body.addView(m.divider());
         body.addView(m.slider("尺寸 response", "缩放与宽高",
-                flt(Prefs.K_SCALE_RESPONSE, 0.35f), 0.15f, 0.6f, " ms", 1000f, new M3.FloatC() {
+                flt(Prefs.K_SCALE_RESPONSE, 0.35f), 0.15f, 0.6f, " ms", 1000f, 0, new M3.FloatC() {
                     public void onChanged(float v) {
                         wCustom(Prefs.K_SCALE_RESPONSE, v);
                     }
                 }));
         body.addView(m.divider());
         body.addView(m.slider("布局 response", "宽高比，决定形变的滞后",
-                flt(Prefs.K_LAYOUT_RESPONSE, 0.42f), 0.2f, 0.7f, " ms", 1000f, new M3.FloatC() {
+                flt(Prefs.K_LAYOUT_RESPONSE, 0.42f), 0.2f, 0.7f, " ms", 1000f, 0, new M3.FloatC() {
                     public void onChanged(float v) {
                         wCustom(Prefs.K_LAYOUT_RESPONSE, v);
                     }
                 }));
         body.addView(m.divider());
         body.addView(m.slider("修正 response", "补速度那个误差项的衰减，比主飞行短",
-                flt(Prefs.K_EXTRA_RESPONSE, 0.28f), 0.12f, 0.5f, " ms", 1000f, new M3.FloatC() {
+                flt(Prefs.K_EXTRA_RESPONSE, 0.28f), 0.12f, 0.5f, " ms", 1000f, 0, new M3.FloatC() {
                     public void onChanged(float v) {
                         wCustom(Prefs.K_EXTRA_RESPONSE, v);
                     }
@@ -519,27 +539,28 @@ public final class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         col.addView(m.display("诊断"));
-        TextView sub = m.body("分三件事看：进程里有没有模块（装入 / 存活）、有没有真的跑过帧、"
-                + "有没有认出图层写入。三者缺一，原因完全不同。");
+        TextView sub = m.body("诊断只认日志。注入进程里的远程设置是只读的（edit() 会抛异常），"
+                + "旧版把「装入 / 存活 / 最后一帧」写回去，那条通道从来没成功过 —— 所以模块在跑，"
+                + "页面也显示「未装入」。下面这段是 root 读出来的 logcat（tag HyperMotion）。");
         sub.setPadding(0, m.dp(8), 0, m.dp(6));
         col.addView(sub);
 
         LinearLayout card = m.card(m.surface);
         card.addView(m.gap(m.dp(8)));
-        TextView tv = m.mono(diagText());
-        tv.setTextIsSelectable(true);
-        card.addView(tv);
+        logView = m.mono("正在读模块日志…");
+        logView.setTextIsSelectable(true);
+        card.addView(logView);
         card.addView(m.gap(m.dp(12)));
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.addView(m.action("刷新", new View.OnClickListener() {
             public void onClick(View v) {
-                show(1);
+                readLog();
             }
         }), weight());
         actions.addView(m.action("复制", new View.OnClickListener() {
             public void onClick(View v) {
-                copy(diagText());
+                copy(logText());
             }
         }), weight());
         actions.addView(m.action("重启作用域", new View.OnClickListener() {
@@ -554,56 +575,58 @@ public final class SettingsActivity extends Activity {
         col.addView(m.section("怎么读"));
         LinearLayout help = m.card(m.surfaceHigh);
         help.addView(m.gap(m.dp(8)));
-        TextView h = m.body("「未装入」：模块没启用、框架不是 API 102，或进程没重启。先点「重启作用域」。\n\n"
-                + "「装入」有、「存活」停在几秒前：进程被冻结或已经结束。\n\n"
-                + "装入与存活都在，但「最后一帧」很旧：正常 —— 帧循环只在有东西动的时候跑，"
-                + "先滑一下桌面再看。\n\n"
-                + "「写入 0」：过渡不在我们认领的写入点里；「修正 0」且 Δv 很小：系统的曲线本来就带着手指速度。");
+        TextView h = m.body("没有「装入 …」这一行：模块没有被任何进程加载 —— 先在模块管理器里启用，"
+                + "勾上 com.miui.home / com.android.systemui / system，再点「重启作用域」"
+                + "（system 那部分要重启手机）。\n\n"
+                + "有「装入」但「写入点：…挂上 0 个」：这个固件的事务方法和我们认领的不一样，"
+                + "把这一行发出来。\n\n"
+                + "有「写入点」但桌面滑动手感没变：看「松手」与「Δv」——Δv 很小说明系统曲线本来就带手指速度。");
         h.setPadding(0, m.dp(4), 0, m.dp(14));
         help.addView(h);
         col.addView(help);
+
+        readLog();
         return scroll;
     }
 
-    private String diagText() {
-        StringBuilder b = new StringBuilder();
-        long now = System.currentTimeMillis();
-        for (String pkg : new String[]{"com.miui.home", "com.android.systemui", "system"}) {
-            appendDiag(b, pkg, now, true);
-        }
-        // 桌面的最近任务跑在子进程里，诊断键也分开（见 MotionRuntime.diagBase）。
-        // 没有这个进程时不显示，免得凭空多一行「未装入」。
-        if (sp.getLong("diag.com.miui.home:recents.boot", 0) != 0) {
-            appendDiag(b, "com.miui.home:recents", now, false);
-        }
-        if (lastRestart != null) {
-            b.append("\n上次重启：\n  ").append(lastRestart.replace("\n", "\n  "));
-        }
-        return b.toString();
-    }
-
-    private void appendDiag(StringBuilder b, String pkg, long now, boolean missingHint) {
-        long boot = sp.getLong("diag." + pkg + ".boot", 0);
-        long alive = sp.getLong("diag." + pkg + ".alive", 0);
-        long beat = sp.getLong("diag." + pkg + ".beat", 0);
-        String text = sp.getString("diag." + pkg + ".text", null);
-        String err = sp.getString("diag." + pkg + ".err", null);
-        b.append(pkg).append('\n');
-        if (boot == 0) {
-            b.append(missingHint
-                    ? "  未装入 —— 模块没启用、框架不是 API 102，或进程没重启\n"
-                    : "  未装入（这个进程可能没在跑）\n");
+    /** 读一次模块日志（root，一次 logcat -d 就返回）。 */
+    private void readLog() {
+        if (logReading) {
             return;
         }
-        b.append("  装入 ").append(ago(now, boot))
-                .append(" · 存活 ").append(alive == 0 ? "未知" : ago(now, alive)).append('\n');
-        b.append("  最后一帧 ").append(beat == 0 ? "还没跑过（没触摸过）" : ago(now, beat)).append('\n');
-        if (err != null && err.length() > 0) {
-            b.append("  已降级：").append(err).append('\n');
+        logReading = true;
+        if (logView != null) {
+            logView.setText("正在读模块日志（需要 root，第一次可能弹一次授权）…");
         }
-        if (text != null) {
-            b.append("  ").append(text.replace("\n", "\n  ")).append('\n');
+        new Thread(new Runnable() {
+            public void run() {
+                final ModuleLog.Snapshot s = ModuleLog.read();
+                ui.post(new Runnable() {
+                    public void run() {
+                        log = s;
+                        logReading = false;
+                        if (logView != null) {
+                            logView.setText(logText());
+                        }
+                        refreshEnvRows();
+                    }
+                });
+            }
+        }, "hypermotion-log").start();
+    }
+
+    private String logText() {
+        if (log == null) {
+            return "还没读。点「刷新」。";
         }
+        StringBuilder b = new StringBuilder(log.summary());
+        if (log.ok) {
+            b.append("\n\n最近日志：\n").append(ModuleLog.tail(log, 16));
+        }
+        if (lastRestart != null) {
+            b.append("\n\n上次重启：\n").append(lastRestart);
+        }
+        return b.toString();
     }
 
     private LinearLayout.LayoutParams weight() {
@@ -789,19 +812,18 @@ public final class SettingsActivity extends Activity {
         }
         if (lsposedRow != null) {
             String lsp = Env.first(this, Env.LSPOSED);
-            boolean injected = Env.lastInjected(sp) > 0;
-            if (lsp != null && injected) {
-                setEnv(lsposedRow, true, Env.packageLabel(this, lsp) + "（" + lsp + "）· 已注入");
+            boolean injected = log != null && log.ok && log.loaded;
+            if (injected) {
+                setEnv(lsposedRow, true, (lsp != null
+                        ? Env.packageLabel(this, lsp) + "（" + lsp + "）" : "管理器包不可见")
+                        + " · 已注入 " + log.process);
             } else if (lsp != null) {
-                // 装了、但目标进程还是旧的：这才是「启用了却没效果」的常见状态。
+                // 装了、但日志里没有任何装入记录：模块没被加载，或进程还是旧的。
                 setEnv(lsposedRow, false, Env.packageLabel(this, lsp) + "（" + lsp
-                        + "）· 还没有进程装入，点「重启作用域」");
-            } else if (injected) {
-                // 管理器被系统挡住时也可能看不到包名，但注入是真的。
-                setEnv(lsposedRow, true, "已注入（管理器包不可见，不影响使用）");
+                        + "）· 还没有装入记录，点「重启作用域」后回诊断页刷新");
             } else {
-                setEnv(lsposedRow, false, "没找到：先装 LSPosed 或 Vector，"
-                        + "并在模块管理器里启用 HyperMotion");
+                setEnv(lsposedRow, false, "没找到管理器：确认装了 LSPosed / Vector，"
+                        + "并在里面启用 HyperMotion");
             }
         }
         if (installRow != null) {
@@ -1105,11 +1127,14 @@ public final class SettingsActivity extends Activity {
                     } else {
                         anyFailed = true;
                         msg.append("root 没跑通");
+                        // 这条请求不需要 root：模块就在那个进程里，读到就自己退出。
+                        // 至于「那个进程里到底有没有模块」，现在不靠 prefs 判断 ——
+                        // 注入侧写不进远程设置，那样只会永远返回「没有」。
                         if (requestSelfRestart(pkg)) {
                             askedSelf = true;
-                            msg.append("；已请求模块在该进程内自行退出（2 秒内）");
+                            msg.append("；已请求模块自行退出（若它在该进程内，2 秒内生效）");
                         } else {
-                            msg.append("；那个进程里没有模块，只能重启手机");
+                            msg.append("；请求也写不进去（设置存储不可写）");
                         }
                     }
                     msg.append('\n');
@@ -1122,7 +1147,8 @@ public final class SettingsActivity extends Activity {
                 if (anyFailed) {
                     msg.append("root 的原因：").append(RootShell.diagnose()).append('\n');
                 }
-                msg.append(askedSelf ? "等三秒，诊断里的「装入」时间会变成新的那一刻"
+                msg.append(askedSelf
+                        ? "等三秒，回诊断页点「刷新」读日志，应能看到一条新的「装入 …」"
                         : "system_server 里的改动要重启手机才生效");
                 final String text = msg.toString();
                 ui.post(new Runnable() {
@@ -1132,7 +1158,8 @@ public final class SettingsActivity extends Activity {
                         toast("重启作用域已执行，结果见诊断页");
                         refreshDirty();
                         if (tab == 1) {
-                            show(1);
+                            // 刚重启完，自动再读一次日志：用户不必再点一次「刷新」。
+                            readLog();
                         }
                     }
                 });
@@ -1141,9 +1168,6 @@ public final class SettingsActivity extends Activity {
     }
 
     private boolean requestSelfRestart(String pkg) {
-        if (sp.getLong("diag." + pkg + ".boot", 0) == 0) {
-            return false;
-        }
         try {
             // commit 而不是 apply：这条请求写完不到一秒就要杀进程，异步落盘可能还没写出去。
             sp.edit()

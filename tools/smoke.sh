@@ -63,6 +63,15 @@ echo "== 3. 界面文字 =="
 "$ADB" shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' \
   | grep -oE 'text="[^"]*(LSPosed|注入|没找到|运行环境)[^"]*"' | head -8
 
+echo "== 3b. 切到诊断页 =="
+# 底部悬浮栏三等分，中间那个是「诊断」。分辨率 320x640、dpi 160 的 AVD 上，
+# y 取 600 就落在栏里；换成别的设备时这一行只是点空，不会让脚本失败。
+"$ADB" shell input tap 160 600 || true
+sleep 3
+"$ADB" shell uiautomator dump /sdcard/ui2.xml >/dev/null 2>&1
+"$ADB" shell cat /sdcard/ui2.xml 2>/dev/null | tr '>' '\n' \
+  | grep -oE 'text="[^"]{1,70}"' | head -30
+
 echo "== 4. 前台 =="
 "$ADB" shell dumpsys activity activities 2>/dev/null \
   | grep -iE 'topResumedActivity|mResumedActivity' | head -3

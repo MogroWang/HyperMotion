@@ -138,26 +138,6 @@ final class Env {
         return b.toString().trim();
     }
 
-    /**
-     * 三个作用域进程里最近一次「装入」的时刻（毫秒）；0 表示一个都没装进去。
-     *
-     * <p>它比「管理器装没装」更接近用户真正想知道的事：模块有没有进到进程里。
-     * 管理器包名各家不同，而且会被包可见性挡住，注入时间戳不会。
-     */
-    static long lastInjected(android.content.SharedPreferences sp) {
-        long best = 0;
-        String[] keys = {
-                "com.miui.home", "com.android.systemui", "system", "com.miui.home:recents",
-        };
-        for (String p : keys) {
-            long t = sp.getLong("diag." + p + ".boot", 0);
-            if (t > best) {
-                best = t;
-            }
-        }
-        return best;
-    }
-
     static String packageLabel(Context c, String pkg) {
         try {
             PackageManager pm = c.getPackageManager();
