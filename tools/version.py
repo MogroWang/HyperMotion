@@ -6,19 +6,26 @@
     x.y.z            正式版
     x.y.z-beta.N     预发布
 
-versionCode 用最常见的紧凑写法：
+versionCode 的写法（每一位都有含义，读出来就是版本）：
 
-    code = major * 10000 + minor * 100 + patch
+    base = major * 10000 + minor * 100 + patch * 10
+    code = base + N        （beta.N，N = 1..8）
+    code = base + 9        （正式版，最后一位固定 9）
 
-1.0.0 → 10000，1.0.1 → 10001，1.2.10 → 10210，2.0.0 → 20000。
+1.0.0-beta.5 → 10005，1.0.0 → 10009，1.0.1 → 10019，2.0.0 → 20009。
 
-预发布与同号正式版**共用同一个 code**：Android 只拒绝「降级」，相同 code 的覆盖安装是允许的。
-于是 1.0.0-beta.2 → 1.0.0 可以直接装，不需要卸载；代价是 beta 之间也用同一个 code，
-对 sideload 分发的模块没有影响（应用商店才要求严格递增）。
+这样三件事同时成立：
+
+1. beta 号直接写在末位，版本号一眼能对上（10005 就是 beta.5）；
+2. beta 永远小于同号正式版 —— 同一个版本里最后一位留 9 给正式版，能直接覆盖安装；
+3. 正式版之间严格递增，1.0.0 < 1.0.1 < 2.0.0。
+
+代价：minor 与 patch 各自只能到 9（patch*10 只占两位）。这对本模块够用；
+`selftest` 会拒绝越界的写法，而不是算出一个会跟别的版本撞车的数字。
 
 用法：
-    tools/version.py name              # 1.0.0-beta.1
-    tools/version.py code [版本]        # 999951
+    tools/version.py name              # 1.0.0-beta.5
+    tools/version.py code [版本]        # 10005
     tools/version.py kind [版本]        # prerelease / release
     tools/version.py tag  [版本]        # v1.0.0-beta.1
     tools/version.py notes [版本]       # CHANGELOG 里该版本的小节（markdown）
@@ -44,14 +51,18 @@ def parse(name):
         raise ValueError("版本号格式不对：%r（要 x.y.z 或 x.y.z-beta.N）" % name)
     major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
     beta = int(m.group(4)) if m.group(4) else None
-    if beta is not None and not (1 <= beta <= 49):
-        raise ValueError("beta 序号要在 1..49 之间：%r" % name)
+    if beta is not None and not (1 <= beta <= 8):
+        # 末位只留 1..8：9 留给同号正式版，否则 beta 会顶到正式版的 code 上。
+        raise ValueError("beta 序号要在 1..8 之间：%r（末位 9 留给正式版）" % name)
+    if minor > 99 or patch > 9:
+        raise ValueError("minor 要 ≤ 99、patch 要 ≤ 9：%r（版本号只有五位）" % name)
     return major, minor, patch, beta
 
 
 def code(name):
-    major, minor, patch, _beta = parse(name)
-    return major * 10000 + minor * 100 + patch
+    major, minor, patch, beta = parse(name)
+    base = major * 10000 + minor * 100 + patch * 10
+    return base + (beta if beta is not None else 9)
 
 
 def kind(name):
@@ -103,13 +114,14 @@ def notes(name):
 
 def selftest():
     cases = [
-        ("1.0.0-beta.1", 10000, "prerelease"),
-        ("1.0.0-beta.49", 10000, "prerelease"),
-        ("1.0.0", 10000, "release"),
-        ("1.0.1", 10001, "release"),
-        ("1.2.10", 10210, "release"),
-        ("2.0.0-beta.3", 20000, "prerelease"),
-        ("2.0.0", 20000, "release"),
+        ("1.0.0-beta.1", 10001, "prerelease"),
+        ("1.0.0-beta.5", 10005, "prerelease"),
+        ("1.0.0-beta.8", 10008, "prerelease"),
+        ("1.0.0", 10009, "release"),
+        ("1.0.1", 10019, "release"),
+        ("1.2.3", 10239, "release"),
+        ("2.0.0-beta.3", 20003, "prerelease"),
+        ("2.0.0", 20009, "release"),
     ]
     before = -1
     for name, want, want_kind in cases:
@@ -118,15 +130,18 @@ def selftest():
         assert kind(name) == want_kind, "%s: kind" % name
         assert got >= before, "%s: code 倒退了" % name
         before = got
-    # 同一个版本：beta 与正式版同一个 code（允许覆盖安装）
-    assert code("1.2.3-beta.9") == code("1.2.3")
+    # 同一个版本：beta 严格小于正式版（能直接覆盖安装）
+    assert code("1.2.3-beta.8") < code("1.2.3")
     # 版本之间严格递增
     assert code("1.2.3") > code("1.2.2")
-    assert code("1.3.0") > code("1.2.99")
-    # 数字要小：1.0.0 就是一万，不是九十九万
+    assert code("1.3.0") > code("1.2.9")
+    # 版本号一眼能对上：末位就是 beta 号
+    assert code("1.0.0-beta.5") == 10005
+    # 数字要小：1.0.0 是一万出头，不是九十九万
     assert code("1.0.0") < 20000
     # 非法输入要被拒绝，而不是悄悄当成 0
-    for bad in ["", "1.0", "1.0.0.0", "1.0.0-beta", "1.0.0-beta.0", "1.0.0-beta.50", "x"]:
+    for bad in ["", "1.0", "1.0.0.0", "1.0.0-beta", "1.0.0-beta.0", "1.0.0-beta.9",
+                "1.0.10", "1.100.0", "x"]:
         try:
             parse(bad)
         except ValueError:

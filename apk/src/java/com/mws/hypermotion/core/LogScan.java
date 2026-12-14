@@ -99,6 +99,9 @@ public final class LogScan {
         public boolean legacy;
         public boolean server;
         public int lines;
+        /** 这个进程自己的「写入点：…」。必须分开：system_server 可能还停在「还没认领」，
+         *  混成全局最后一条就会把桌面认领成功的 7 个盖掉。 */
+        public String writePoints = "";
     }
 
     private LogScan() {
@@ -157,7 +160,11 @@ public final class LogScan {
             }
             int wp = body.indexOf("写入点：");
             if (wp >= 0) {
-                s.writePoints = body.substring(wp + 4).trim();
+                String wpText = body.substring(wp + 4).trim();
+                s.writePoints = wpText;
+                if (proc != null) {
+                    proc.writePoints = wpText;
+                }
             }
             if (body.contains("system_server 已注入")) {
                 s.systemServer = true;

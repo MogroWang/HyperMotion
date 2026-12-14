@@ -76,12 +76,17 @@ public final class MotionRuntime {
     private int errors;
     /** 装入时刻（wall clock）。重启请求据此区分「本次会话之前发出的」与「现在的」。 */
     private final long bootAt = System.currentTimeMillis();
+    /** 上一帧的时间戳。多条 Binder 线程会同时调 {@link #tick}，读写都要在这个锁里。 */
+    private final Object tickLock = new Object();
     private long lastTick;
+    /** 同一时刻只允许一条线程推进一帧：帧回调和写入路径会撞在一起。 */
+    private final java.util.concurrent.locks.ReentrantLock frameLock =
+            new java.util.concurrent.locks.ReentrantLock();
     private boolean degraded;
     private String degradedReason;
     private String hyperOs = "unknown";
     /** 事务写入点的认领情况（由 TransactionHooks 写进来，诊断页读它）。 */
-    private String writePoints = "（还没走到认领那一步）";
+    private String writePoints = "（本进程还没认领：注入后没走到装 hook 那一步）";
     private long lastPrefsRead;
     private boolean lastEnabled;
 
@@ -312,16 +317,25 @@ public final class MotionRuntime {
         if (driver != null) {
             return;
         }
-        if (real - lastTick < 4_000_000L) {
-            return;
+        // 认领这一帧：只有一个线程能把 lastTick 推到 real，其余直接返回。
+        // 早先这里是「读一次、写一次」，几十条 Binder 线程会一起涌进 onFrame。
+        synchronized (tickLock) {
+            if (real - lastTick < 4_000_000L) {
+                return;
+            }
+            lastTick = real;
         }
-        lastTick = real;
         onFrame();
     }
 
     /** 一帧：时钟、观测、偏移在这里一起推进一次。 */
     private void onFrame() {
         if (degraded) {
+            return;
+        }
+        // 帧回调与写入路径可能同时进来。拿不到锁就丢掉这一帧 —— 下一帧马上还会来，
+        // 而两条线程同时改 LayerWatch 的状态只会互相踩。
+        if (!frameLock.tryLock()) {
             return;
         }
         try {
@@ -342,6 +356,8 @@ public final class MotionRuntime {
             }
         } catch (Throwable t) {
             fail("帧处理异常", t);
+        } finally {
+            frameLock.unlock();
         }
     }
 

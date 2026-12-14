@@ -65,6 +65,10 @@ public final class SettingsActivity extends Activity {
     /** 上一次「重启作用域」的完整结果（Toast 装不下，放进诊断页）。 */
     private String lastRestart;
 
+    /** 手感预览（循环播放打开/收起，可暂停）。 */
+    private MotionPreview preview;
+    private TextView previewBtn;
+
     /** 模块日志（root 读出的 logcat）——诊断的唯一可信来源。 */
     private ModuleLog.Snapshot log;
     private boolean logReading;
@@ -366,6 +370,35 @@ public final class SettingsActivity extends Activity {
         col.addView(m.section("手感"));
         LinearLayout basic = m.card(m.surface);
 
+        // ---- 预览：改滑块时不用回演示页看
+        LinearLayout previewHead = new LinearLayout(this);
+        previewHead.setOrientation(LinearLayout.HORIZONTAL);
+        previewHead.setGravity(Gravity.CENTER_VERTICAL);
+        previewHead.setPadding(0, m.dp(4), 0, m.dp(2));
+        TextView previewTitle = m.title("预览");
+        previewHead.addView(previewTitle, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        previewBtn = (TextView) m.action("暂停", new View.OnClickListener() {
+            public void onClick(View v) {
+                if (preview != null) {
+                    preview.toggle();
+                    previewBtn.setText(preview.playing() ? "暂停" : "播放");
+                }
+            }
+        });
+        previewHead.addView(previewBtn);
+        basic.addView(previewHead);
+
+        preview = new MotionPreview(this, m);
+        preview.setSpeed(flt(Prefs.K_SPEED, 1f));
+        basic.addView(preview, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, m.dp(150)));
+        TextView previewSub = m.body("循环播放一次打开与收起。点画面也能暂停，方便对着某一帧调参数。");
+        previewSub.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
+        previewSub.setPadding(0, m.dp(2), 0, m.dp(8));
+        basic.addView(previewSub);
+        basic.addView(m.divider());
+
         dirtyHint = m.body("改过的设置要重启作用域才会生效。");
         dirtyHint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
         dirtyHint.setPadding(0, m.dp(6), 0, m.dp(6));
@@ -409,6 +442,9 @@ public final class SettingsActivity extends Activity {
                 flt(Prefs.K_SPEED, 1f), 0.6f, 1.6f, "×", 1f, 2, new M3.FloatC() {
                     public void onChanged(float v) {
                         wFloat(Prefs.K_SPEED, v);
+                        if (preview != null) {
+                            preview.setSpeed(v);
+                        }
                     }
                 }));
         basic.addView(m.divider());
@@ -577,6 +613,15 @@ public final class SettingsActivity extends Activity {
             }
         }), weight());
         card.addView(actions);
+        LinearLayout power = new LinearLayout(this);
+        power.setOrientation(LinearLayout.HORIZONTAL);
+        power.setPadding(0, m.dp(8), 0, 0);
+        power.addView(m.action("重启手机", new View.OnClickListener() {
+            public void onClick(View v) {
+                confirmReboot();
+            }
+        }), weight());
+        card.addView(power);
         card.addView(m.gap(m.dp(8)));
         col.addView(card);
 
@@ -599,6 +644,44 @@ public final class SettingsActivity extends Activity {
 
         readLog();
         return scroll;
+    }
+
+    /**
+     * 重启手机。
+     *
+     * <p>为什么需要它：模块的 dex 是「进程启动时」装进去的，App 升级不会换掉已经在跑的进程。
+     * 桌面与 SystemUI 可以靠「重启作用域」杀掉重来，<b>system_server 不能</b> —— 它只能靠重启
+     * 整机。诊断里那句「system_server 还是旧版」对应的就是这个按钮。
+     */
+    private void confirmReboot() {
+        new AlertDialog.Builder(this)
+                .setTitle("重启手机？")
+                .setMessage("会让 system_server 也换上当前这一版模块代码。"
+                        + "桌面与 SystemUI 也会在这次重启里重新装入。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("重启", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int w) {
+                        reboot();
+                    }
+                })
+                .show();
+    }
+
+    private void reboot() {
+        new Thread(new Runnable() {
+            public void run() {
+                final RootShell.Result r = RootShell.run("reboot");
+                if (r.ok()) {
+                    return;
+                }
+                ui.post(new Runnable() {
+                    public void run() {
+                        toast("重启失败：" + r.classification()
+                                + "（需要 root；也可以手动重启）");
+                    }
+                });
+            }
+        }, "hypermotion-reboot").start();
     }
 
     /** 读一次模块日志（root，一次 logcat -d 就返回）。 */
@@ -912,7 +995,8 @@ public final class SettingsActivity extends Activity {
             return;
         }
         row.title.setText((ok ? "● " : "○ ") + row.name);
-        row.title.setTextColor(ok ? m.primary : m.onSurfaceVariant);
+        row.title.setTextColor(ok ? m.success : m.onSurfaceVariant);
+        row.detail.setTextColor(ok ? m.success : m.onSurfaceVariant);
         row.detail.setText(detail);
     }
 

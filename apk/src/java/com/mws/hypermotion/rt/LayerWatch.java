@@ -7,7 +7,7 @@ import com.mws.hypermotion.core.MotionSpec;
 import com.mws.hypermotion.core.VelocityFit;
 
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -62,7 +62,8 @@ public final class LayerWatch {
         float scale = 1f;
         float alpha = 1f;
         boolean hasWrite;
-        long lastWriteReal;
+        /** 跨线程读（写入在 Binder 线程、回收在帧线程）：不加 volatile 会把活着的图层当成死的。 */
+        volatile long lastWriteReal;
         int writesInFrame;
         int recentWrites;
         long recentWindowStart;
@@ -119,8 +120,13 @@ public final class LayerWatch {
         }
     }
 
-    private final Map<Long, Track> tracks = new HashMap<Long, Track>();
-    private final List<Long> recycle = new ArrayList<Long>();
+    /**
+     * 图层表。<b>必须并发安全</b>：写入点在 Binder 线程上跑（system_server 里每条事务一个线程），
+     * 帧推进又可能在另一条线程上，普通 HashMap 在两者之间遍历就会抛
+     * ConcurrentModificationException —— 真机日志里正是它：帧处理异常一次，整帧的观察、回收、
+     * 计数全被跳过，表现就是「重启作用域后上滑没效果」。
+     */
+    private final Map<Long, Track> tracks = new ConcurrentHashMap<Long, Track>();
     private final Additive offset = new Additive();
     private final Takeover takeover = new Takeover();
     private final Pending pending = new Pending();
@@ -747,9 +753,9 @@ public final class LayerWatch {
      * 这个表会随着系统里图层的生灭一直涨。挪到每帧做。
      */
     private void recycleStale(long real) {
-        recycle.clear();
-        for (Iterator<Map.Entry<Long, Track>> it = tracks.entrySet().iterator(); it.hasNext(); ) {
-            Map.Entry<Long, Track> e = it.next();
+        // 回收名单必须是局部的：两个线程同时进来会互相清空对方的那一份。
+        List<Long> recycle = new ArrayList<Long>();
+        for (Map.Entry<Long, Track> e : tracks.entrySet()) {
             if (real - e.getValue().lastWriteReal > 400_000_000L) {
                 recycle.add(e.getKey());
             }

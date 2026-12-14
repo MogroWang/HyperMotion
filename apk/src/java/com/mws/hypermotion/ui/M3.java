@@ -44,6 +44,8 @@ final class M3 {
     final int onPrimaryContainer;
     final int tertiary;
     final int tertiaryContainer;
+    /** 「通过」色：运行环境里打勾的那几行用它，而不是主题主色 —— 主色是紫的，绿才像「没问题」。 */
+    final int success;
     final boolean dark;
 
     private final Context ctx;
@@ -68,6 +70,7 @@ final class M3 {
             onPrimaryContainer = lighten(a1c, 0.10f);
             tertiary = lighten(a3, 0.30f);
             tertiaryContainer = blend(background, a3, 0.40f);
+            success = 0xFF5BD98A;
         } else {
             background = sys(ctx, "system_neutral1_10", 0xFFFEF7FF);
             surface = sys(ctx, "system_neutral2_50", 0xFFFFFBFE);
@@ -81,6 +84,7 @@ final class M3 {
             onPrimaryContainer = blend(a1, 0xFF000000, 0.55f);
             tertiary = a3;
             tertiaryContainer = sys(ctx, "system_accent3_100", 0xFFFFD8E4);
+            success = 0xFF1F8A4C;
         }
     }
 

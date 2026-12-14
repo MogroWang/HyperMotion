@@ -42,12 +42,17 @@ final class ModuleLog {
         final boolean alive;
         final String cmdline;
 
+        final String writePoints;
+
         View(LogScan.Proc p, boolean alive, String cmdline) {
             this.pid = p.pid;
             this.name = p.name.length() > 0 ? p.name : cmdline;
             this.version = p.version;
             this.legacy = p.legacy;
-            this.server = p.server;
+            this.writePoints = p.writePoints;
+            // 名字里带 system_server 也算：有的进程没打「system_server 已注入」那一行，
+            // 但 /proc/<pid>/cmdline 就是它 —— 不能因为少一行日志就当它是普通进程。
+            this.server = p.server || this.name.contains("system_server");
             this.alive = alive;
             this.cmdline = cmdline;
         }
@@ -146,8 +151,9 @@ final class ModuleLog {
                         .append(" —— 装的是新版，进程里还是旧代码，重启作用域后才会换");
             }
             b.append('\n');
-            if (scan.writePoints.length() > 0) {
-                b.append("写入点：").append(scan.writePoints).append('\n');
+            String wp = p != null && p.writePoints.length() > 0 ? p.writePoints : scan.writePoints;
+            if (wp.length() > 0) {
+                b.append("写入点：").append(wp).append('\n');
             }
             if (scan.degraded.length() > 0) {
                 b.append("已降级：").append(scan.degraded).append('\n');

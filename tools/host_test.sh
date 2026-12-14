@@ -45,7 +45,7 @@ if [ "${1:-}" != "--java" ]; then
   echo
   echo "== 3. 版本号：三条路算出同一个 versionCode =="
   python3 "$HERE/version.py" selftest
-  for v in 1.0.0-beta.1 1.0.0-beta.49 1.0.0 1.0.1 2.0.0-beta.3 2.0.0; do
+  for v in 1.0.0-beta.1 1.0.0-beta.8 1.0.0 1.0.1 2.0.0-beta.3 2.0.0; do
     want="$(python3 "$HERE/version.py" code "$v")"
     got="$(HYPERMOTION_VERSION="$v" "$ROOT/apk/build.sh" --version | awk '{print $2}')"
     if [ "$want" != "$got" ]; then

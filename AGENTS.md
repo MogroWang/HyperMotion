@@ -76,6 +76,8 @@ apk/
     ui/                     设置页 + 演示
       M3                    M3E 设计系统：颜色角色、滑块、开关、分段、悬浮导航
       SettingsActivity      设置 / 诊断 / 关于三页
+      MotionPreview         手感页顶部的循环预览（可暂停；只复用 core 的弹簧与曲线）
+      MotionPreview         手感页顶部的循环预览（可暂停；只复用 core 的弹簧与曲线）
       DemoActivity          演示的外壳（情境条、三个开关、返回）
       DemoView              演示本体：进度驱动的窗口、24 行变形、脚本与实操
       UpdateChecker         GitHub Release 查询、gh-proxy、下载
@@ -102,12 +104,15 @@ docs/                       架构对照、HyperOS 3 适配笔记
 - **versionCode**（`tools/version.py`，`build.sh` 与 CI 共用同一套算术）：
 
   ```
-  code = major·10000 + minor·100 + patch     # 1.0.0 → 10000，1.0.1 → 10001
+  base = major·10000 + minor·100 + patch·10
+  code = base + N     # 1.0.0-beta.5 → 10005
+  code = base + 9     # 1.0.0        → 10009
   ```
 
-  预发布与同号正式版**共用一个 code**：Android 只拒绝降级，相同 code 的覆盖安装是允许的。
-  所以 `1.0.0-beta.2` → `1.0.0` 能直接装；beta 之间也共用一个 code（sideload 无所谓）。
-  不要用「base − 50 + N」那种带余量的写法 —— code 会变成 999951 这种没人看得懂的数字。
+  末位就是 beta 号，正式版固定占 9 —— 所以 `1.0.0-beta.8 < 1.0.0`，beta 能直接升到正式版；
+  `1.0.0 < 1.0.1 < 2.0.0`。**约束：minor ≤ 99、patch ≤ 9、beta 号 1..8**，`version.py` 会拒绝
+  越界的写法（否则会算出和别的版本撞车的 code）。不要退回「base − 50 + N」那种余量写法 ——
+  code 会变成 999951 这种没人看得懂的数字。
 - **发布类型**：CI 读版本号，含 `-beta` 发 Pre-Release，纯 `x.y.z` 发正式 Release。
   标签 `v<version>` 由发布步骤自动生成，不要手动打。
 - **发布说明**：CI 从 `CHANGELOG.md` 里取同名小节。所以每个版本都要在 CHANGELOG 里有一段。
@@ -208,7 +213,17 @@ docs/                       架构对照、HyperOS 3 适配笔记
 - **框架检测不要只用 PackageManager。** 管理器 APK 可能被「隐藏管理器」藏起来，包名也各家不同；
   有 root 时看 `pm list packages` 与框架目录 `/data/adb/lspd`，两样都比 `getPackageInfo` 硬。
 - **写入点认领情况写进诊断**：`MotionRuntime.noteWritePoints`，日志里有一行
-  「写入点：认出 N 个 … 挂上 M 个」。用户报「没效果」时先看这一行。
+  「写入点：认出 N 个 … 挂上 M 个」。用户报「没效果」时先看这一行 ——
+  但**必须按进程看**（`LogScan.Proc.writePoints`）：system_server 可能还停在初始值
+  「本进程还没认领」，取全日志最后一条会把桌面认领成功的数字盖掉。
+- **`LayerWatch` 的共享状态必须并发安全。** 写入点在 Binder 线程上跑（system_server 里每条事务
+  一个线程），帧推进可能在另一条线程上。上一版 `tracks` 是普通 `HashMap`，真机上直接抛
+  `ConcurrentModificationException` 在 `recycleStale` 里 —— 一帧作废，表现是「挂上了却什么都不动」。
+  规矩：
+  - `tracks` 用 `ConcurrentHashMap`，回收名单必须是方法内的局部变量；
+  - `Track.lastWriteReal` 要 `volatile`：跨线程读，否则活着的图层会被当成死的回收；
+  - `MotionRuntime.tick` 认领帧要加锁（多条 Binder 线程会一起涌进来），`onFrame` 用
+    `tryLock` 单飞 —— 拿不到就丢这一帧，下一帧马上还会来。**不要**让两条线程同时改观测状态。
 - **root 探测不要用 `canExecute()` 预筛**。每条候选都真的 exec 一次，errno 留在
   `RootShell.Result.trail` 里；子进程的 `PATH` 要显式加上各家 su 的目录。
 - **没有 root 也能重启作用域**：设置页写 `restart_request` + 包名，注入进程的存活线程每 2 s
@@ -248,9 +263,10 @@ docs/                       架构对照、HyperOS 3 适配笔记
 - **界面动效**：页签切换（`SettingsActivity#show`）、按钮按压（`M3#press`）、滑块读数
   （`M3#slider`）都用 `ViewPropertyAnimator`，150–200 ms。不引动画库；数值格式与动效参数
   都收在 `M3` 里，新增控件照这个来。
-- **界面动效**：页签切换（`SettingsActivity#show`）、按钮按压（`M3#press`）、滑块读数
-  （`M3#slider`）都用 `ViewPropertyAnimator`，150–200 ms。不引动画库；数值格式与动效参数
-  都收在 `M3` 里，新增控件照这个来。
+- **手感预览**（`ui/MotionPreview`）只复用 `core/Spring` 与 `core/WindowPath`，**不要**给它另写
+  一条缓动曲线 —— 预览与真机不一致比没有预览更糟。response 由「动画速度」滑块换算
+  （`0.42 / speed`），暂停只停 `postInvalidateOnAnimation`，不清进度。
+- **「通过」用 `M3.success`（绿）**，不要用主题主色：主色是紫的，一眼看不出「这项没问题」。
 
 ---
 

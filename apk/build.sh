@@ -24,9 +24,11 @@ TARGET_SDK=36
 # 版本号只有一个来源：apk/version.properties。环境变量可以覆盖它（CI 偶尔要重打某一版），
 # 但两处算法不会再各写一遍 —— versionCode 统一由 tools/version.py 算。
 #
-#   code = major·10000 + minor·100 + patch      （1.0.0 → 10000，1.0.1 → 10001）
+#   base = major·10000 + minor·100 + patch·10
+#   code = base + N（beta.N，N=1..8）；正式版 base + 9
 #
-# 预发布与同号正式版共用一个 code：Android 只拒绝降级，相同 code 的覆盖安装是允许的。
+# 1.0.0-beta.5 → 10005，1.0.0 → 10009，1.0.1 → 10019。末位就是 beta 号；
+# 正式版固定占 9，所以同一版本的 beta 永远小于正式版，能直接覆盖安装。
 VERSION_NAME="${HYPERMOTION_VERSION:-$(sed -n 's/^version[[:space:]]*=[[:space:]]*//p' \
   "$HERE/version.properties" | head -1)}"
 VERSION_NAME="${VERSION_NAME:-1.0.0-beta.1}"
@@ -37,7 +39,8 @@ elif command -v python3 >/dev/null 2>&1; then
 else
   # 没有 python3 时的同一套算术（tools/host_test.sh 会核对两者一致）。
   VERSION_CODE=$(printf '%s' "$VERSION_NAME" | awk -F'[.-]' '{
-    print $1 * 10000 + $2 * 100 + $3 }')
+    base = $1 * 10000 + $2 * 100 + $3 * 10;
+    print ($4 == "beta") ? base + $5 : base + 9 }')
 fi
 # 只问版本、不构建：CI 与主机测试用它核对「构建脚本算出的 code 和 tools/version.py 一致」。
 if [ "${1:-}" = "--version" ]; then
