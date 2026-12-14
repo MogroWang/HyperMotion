@@ -68,6 +68,7 @@ public final class SettingsActivity extends Activity {
     private TextView updateProgress;
     private boolean checking;
     private volatile boolean downloading;
+    private ProgressDialog progress;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean finishing;
@@ -892,6 +893,7 @@ public final class SettingsActivity extends Activity {
         }
         downloading = true;
         final ProgressDialog pd = new ProgressDialog(this);
+        progress = pd;
         pd.setTitle("下载 v" + r.versionName());
         pd.setMessage("准备中…");
         pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
@@ -1144,6 +1146,13 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onDestroy() {
         ui.removeCallbacksAndMessages(null);
+        // 下载还开着就退出页面时，别把对话框挂在已销毁的 Activity 上。
+        if (progress != null && progress.isShowing()) {
+            try {
+                progress.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
         super.onDestroy();
     }
 
