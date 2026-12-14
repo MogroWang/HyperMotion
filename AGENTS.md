@@ -191,6 +191,14 @@ docs/                       架构对照、HyperOS 3 适配笔记
 
 - 设置存在模块自己的 `hypermotion` 分组里（`Prefs.GROUP`），注入进程通过框架的
   `getRemotePreferences` 读同一份。读写两边都用这个 group。
+- **包可见性**：`targetSdk` 30+ 的应用默认看不到别的应用，`getPackageInfo("org.lsposed.manager")`
+  会抛 `NameNotFoundException` —— 表现是「明明启用了模块，App 里却说没找到 LSPosed」。
+  新增管理器包名时要同时改两处：`AndroidManifest.xml` 的 `<queries>` 与 `ui/Env.LSPOSED`。
+  这一行也应优先看注入状态（`diag.*.boot`），管理器包名只是辅助信息。
+- **包可见性**：`targetSdk` 30+ 的应用默认看不到别的应用，`getPackageInfo("org.lsposed.manager")`
+  会抛 `NameNotFoundException` —— 表现是「明明启用了模块，App 里却说没找到 LSPosed」。
+  新增管理器包名时要同时改两处：`AndroidManifest.xml` 的 `<queries>` 与 `ui/Env.LSPOSED`。
+  这一行也应优先看注入状态（`diag.*.boot`），管理器包名只是辅助信息。
 - **写设置用 `commit()`**，不要用 `apply()`：紧接着可能就请求重启进程，异步落盘来不及。
 - `MotionRuntime.onFrame` 每 2 s 重读一次开关；速度与 response 每帧重读。改完设置仍然建议
   重启作用域，但能自动跟上的地方就别让用户多点一次。
