@@ -83,6 +83,9 @@ public final class SettingsActivity extends Activity {
         try {
             setupWindow();
             setContentView(buildShell());
+            // 系统栏图标要在 setContentView 之后设：之前 DecorView 还是 null，
+            // Window#getInsetsController() 会直接 NPE（上一版「打开即闪退」就是它）。
+            applyBarIcons();
             show(0);
             registerBack();
             probeEnv();
@@ -146,22 +149,32 @@ public final class SettingsActivity extends Activity {
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
-        applyBarIcons();
     }
 
+    /**
+     * 状态栏/导航栏图标明暗。
+     *
+     * <p>必须在 {@code setContentView} 之后调用：{@code Window#getInsetsController()} 内部是
+     * {@code mDecor.getWindowInsetsController()}，DecorView 还没建时直接 NPE。这里再从
+     * {@code getDecorView()} 取一次控制器，并整体兜住 —— 图标颜色不值得让整个页面起不来。
+     */
     private void applyBarIcons() {
         Window w = getWindow();
-        if (Build.VERSION.SDK_INT >= 30) {
-            android.view.WindowInsetsController c = w.getInsetsController();
-            if (c != null) {
-                int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                c.setSystemBarsAppearance(m.dark ? 0 : light, light);
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController c = w.getDecorView().getWindowInsetsController();
+                if (c != null) {
+                    int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                            | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                    c.setSystemBarsAppearance(m.dark ? 0 : light, light);
+                }
+            } else {
+                w.getDecorView().setSystemUiVisibility(m.dark ? 0
+                        : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                        | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
             }
-        } else {
-            w.getDecorView().setSystemUiVisibility(m.dark ? 0
-                    : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
-                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        } catch (Throwable t) {
+            android.util.Log.w("HyperMotion", "系统栏图标没设上：" + t);
         }
     }
 

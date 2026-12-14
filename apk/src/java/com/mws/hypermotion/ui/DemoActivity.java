@@ -52,6 +52,8 @@ public final class DemoActivity extends Activity {
         try {
             setupWindow();
             setContentView(build());
+            // 同设置页：DecorView 建好之后才能取 WindowInsetsController。
+            applyBarIcons();
             registerBack();
         } catch (Throwable t) {
             android.util.Log.e("HyperMotion", "演示页初始化失败", t);
@@ -65,16 +67,27 @@ public final class DemoActivity extends Activity {
         w.setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 30) {
             w.setDecorFitsSystemWindows(false);
-            android.view.WindowInsetsController c = w.getInsetsController();
-            if (c != null) {
-                c.setSystemBarsAppearance(0,
-                        android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
-                                | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
-            }
         } else {
             w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                     | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+    }
+
+    /** 深色壁纸配浅色图标。必须在 setContentView 之后（DecorView 才存在）。 */
+    private void applyBarIcons() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.view.WindowInsetsController c =
+                        getWindow().getDecorView().getWindowInsetsController();
+                if (c != null) {
+                    c.setSystemBarsAppearance(0,
+                            android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                }
+            }
+        } catch (Throwable t) {
+            android.util.Log.w("HyperMotion", "系统栏图标没设上：" + t);
         }
     }
 
