@@ -266,6 +266,10 @@ public final class LayerWatch {
         }
     }
 
+    private static double clamp(double v, double lo, double hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
+
     /** 记一次任意写入（用于「突发」检测）。 */
     private void noteWrite(long real) {
         lastAnyWriteReal = real;
@@ -305,7 +309,11 @@ public final class LayerWatch {
         double vt = best.fitCropT.count() >= 4 ? best.fitCropT.quadratic() : best.fitCropT.linear();
         float gain = prefs != null ? prefs.velocityGain() : 1f;
         float response = spec != null ? (float) spec.positionResponse : 0.42f;
-        offset.begin(real, best.id, vl * gain, vt * gain, 0, 0, 0, response);
+        // 裁剪边缘的拟合偶尔会给出离谱的斜率（一帧里跳一大段）：限幅，否则偏移会把人吓一跳。
+        double cap = 2_500;
+        double vx = clamp(vl * gain, -cap, cap);
+        double vy = clamp(vt * gain, -cap, cap);
+        offset.begin(real, best.id, vx, vy, 0, 0, 0, response);
         offset.tag("crop");
         corrections++;
         HLog.i(String.format("推断松手（写入停顿）：layer=%d crop 边缘 v=(%.0f, %.0f) px/s",
