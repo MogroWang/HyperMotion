@@ -21,16 +21,33 @@ OUT="$ROOT/out"
 WORK="$OUT/build"
 MIN_SDK=34
 TARGET_SDK=36
-# 版本号可被环境变量覆盖，CI 里按 tag 注入（v1.2.3 → 1.2.3）
-VERSION_NAME="${HYPERMOTION_VERSION:-1.5.1}"
-# versionCode 由版本名算出来，算法与 .github/workflows/build.yml 里那段完全一样（1.2.3 → 10203）。
-# 以前这里写死 121、CI 算 10201，两边打出来的包 versionCode 差两个数量级 —— 装了 Release 的包
-# 再装本地包会被当成降级。签名固定之后这就是唯一还会挡住覆盖安装的东西。
+# 版本号只有一个来源：apk/version.properties。环境变量可以覆盖它（CI 偶尔要重打某一版），
+# 但两处算法不会再各写一遍 —— versionCode 统一由 tools/version.py 算。
+#
+#   1.0.0-beta.N → base − 50 + N，1.0.0 → base，base = major·10⁶ + minor·10⁴ + patch·100
+#
+# 这样预发布永远小于同号的正式版，正式版之间又严格递增；签名固定之后，这是唯一还会挡住
+# 「覆盖安装」的东西（versionCode 倒退会被系统当成降级）。
+VERSION_NAME="${HYPERMOTION_VERSION:-$(sed -n 's/^version[[:space:]]*=[[:space:]]*//p' \
+  "$HERE/version.properties" | head -1)}"
+VERSION_NAME="${VERSION_NAME:-1.0.0-beta.1}"
 if [ -n "${HYPERMOTION_VERSION_CODE:-}" ]; then
   VERSION_CODE="$HYPERMOTION_VERSION_CODE"
+elif command -v python3 >/dev/null 2>&1; then
+  VERSION_CODE=$(python3 "$ROOT/tools/version.py" code "$VERSION_NAME")
 else
-  VERSION_CODE=$(printf '%s' "$VERSION_NAME" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')
+  # 没有 python3 时的同一套算术（tools/host_test.sh 会核对两者一致）。
+  VERSION_CODE=$(printf '%s' "$VERSION_NAME" | awk -F'[.-]' '{
+    base = $1 * 1000000 + $2 * 10000 + $3 * 100;
+    if ($4 == "beta") print base - 50 + $5; else print base }')
 fi
+# 只问版本、不构建：CI 与主机测试用它核对「构建脚本算出的 code 和 tools/version.py 一致」。
+if [ "${1:-}" = "--version" ]; then
+  echo "$VERSION_NAME $VERSION_CODE"
+  exit 0
+fi
+
+echo "版本  ${VERSION_NAME}（${VERSION_CODE}）"
 
 # 调试签名的证书指纹（apk/keys/debug-cert.pem）。钉住它，是「签名固定」这件事的守门人：
 # 换成别的密钥会直接构建失败，而不是产出一个装不上去（INSTALL_FAILED_UPDATE_INCOMPATIBLE）的包。

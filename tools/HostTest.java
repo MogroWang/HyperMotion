@@ -1,7 +1,7 @@
-import io.github.mogrowang.hypermotion.core.*;
-import io.github.mogrowang.hypermotion.rt.Reentry;
-import io.github.mogrowang.hypermotion.rt.WritePoints;
-import io.github.mogrowang.hypermotion.ui.RootShell;
+import com.mws.hypermotion.core.*;
+import com.mws.hypermotion.rt.Reentry;
+import com.mws.hypermotion.rt.WritePoints;
+import com.mws.hypermotion.ui.RootShell;
 
 import java.io.File;
 import java.io.FileWriter;
@@ -415,6 +415,9 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
                 new Class<?>[]{fakes.SurfaceControl.class, fakes.Rect.class, fakes.Rect.class,
                         int.class})
                 == WritePoints.Kind.GEOMETRY);
+        check("setCrop（有些过渡用它把窗口擦出来）", WritePoints.classify("setCrop",
+                new Class<?>[]{fakes.SurfaceControl.class, fakes.Rect.class})
+                == WritePoints.Kind.CROP);
         check("不是图层参数的不认", WritePoints.classify("setMatrix",
                 new Class<?>[]{float[].class}) == WritePoints.Kind.UNKNOWN);
         check("形状对不上的重载不认", WritePoints.classify("setMatrix",
@@ -438,7 +441,7 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
                 allKnown = false;
             }
         }
-        check("假事务上的 7 个写入点全部认出来", known == 7, "认出 " + known);
+        check("假事务上的 8 个写入点全部认出来", known == 8, "认出 " + known);
         check("hook id 两两不同", allKnown);
 
         System.out.println("\n16. 重入守卫：三参 setMatrix 转发出来的调用不能算第二次");
@@ -542,7 +545,7 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         check("重试计数确实走了两次", count.isFile() && readAll(count).trim().equals("2"),
                 readAll(count).trim());
 
-        // 1.5.1：不再用 canExecute() 预筛候选路径。预筛会把 KernelSU 那种「存在但当前域
+        // 不再用 canExecute() 预筛候选路径。预筛会把 KernelSU 那种「存在但当前域
         // 不能 stat 成可执行」的 su 直接跳过，最后一个都没试，只报一句「没有可用的 su」。
         RootShell.Result rn = RootShell.run("echo x", new String[]{"/nonexistent/su"}, 2);
         check("不存在的 su 也会被真的试一次（留下 errno）",
@@ -588,6 +591,53 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         check("下半屏图标：向下甩回家", GestureProgress.goesHome(0.2f, 900.0, true));
         check("下半屏图标：向上甩不回家", !GestureProgress.goesHome(0.2f, -900.0, true));
         check("慢速松手不回家", !GestureProgress.goesHome(0.2f, -200.0, false));
+
+        // 增量映射：这是「上滑错乱」修掉的那一处。手指往上走（dy<0）、家在下面（+1）
+        // 时进度不该动；家在下面、手指往下走时进度才该变大。
+        check("上半屏图标：往上拖 100px 进度 +0.1",
+                Math.abs(GestureProgress.dragged(0.2f, -100f, 1000f, -1) - 0.3f) < 1e-5);
+        check("上半屏图标：往下拖进度回落",
+                Math.abs(GestureProgress.dragged(0.4f, 100f, 1000f, -1) - 0.3f) < 1e-5);
+        check("下半屏图标：往下拖进度变大",
+                Math.abs(GestureProgress.dragged(0.2f, 100f, 1000f, 1) - 0.3f) < 1e-5);
+        check("拖动不会越界", GestureProgress.dragged(0.9f, -500f, 1000f, -1) == 1f
+                && GestureProgress.dragged(0.1f, 500f, 1000f, -1) == 0f);
+        check("图标在中心之上 → 往上是回家",
+                GestureProgress.towardHome(300f, 1000f) == -1);
+        check("图标在中心之下 → 往下是回家",
+                GestureProgress.towardHome(1700f, 1000f) == 1);
+
+        // 松手判定用投影：慢拖到 45% 会回去，同一位置快甩就回家，中间没有硬切换。
+        check("慢拖到 45% 且没速度 → 回全屏",
+                !GestureProgress.settlesHome(0.45f, 0.0, 0.12));
+        check("同一位置快速上甩 → 回家",
+                GestureProgress.settlesHome(0.45f, 6.0, 0.12));
+        check("刚过一半但向下甩 → 回全屏",
+                !GestureProgress.settlesHome(0.52f, -6.0, 0.12));
+
+        System.out.println("\n18b. 版本号：预发布排在正式版之前");
+        // 「检查更新」要判断新不新。字符串比较会让 1.0.10 < 1.0.9，也会把 beta 当成正式版。
+        check("解析 1.0.0-beta.1", ReleaseVersion.parse("1.0.0-beta.1") != null);
+        check("认 v 前缀", ReleaseVersion.parse("v1.0.0") != null);
+        check("识别预发布", ReleaseVersion.parse("1.0.0-beta.2").isPrerelease());
+        check("beta.1 < beta.2",
+                ReleaseVersion.parse("1.0.0-beta.1").compareTo(
+                        ReleaseVersion.parse("1.0.0-beta.2")) < 0);
+        check("beta.2 < 1.0.0",
+                ReleaseVersion.parse("1.0.0-beta.2").compareTo(
+                        ReleaseVersion.parse("1.0.0")) < 0);
+        check("1.0.9 < 1.0.10",
+                ReleaseVersion.parse("1.0.9").compareTo(ReleaseVersion.parse("1.0.10")) < 0);
+        check("1.0.0 < 1.0.1",
+                ReleaseVersion.parse("1.0.0").compareTo(ReleaseVersion.parse("1.0.1")) < 0);
+        check("同样的版本相等", ReleaseVersion.parse("1.0.0").compareTo(
+                ReleaseVersion.parse("v1.0.0")) == 0);
+        check("坏输入返回 null", ReleaseVersion.parse("1.0") == null
+                && ReleaseVersion.parse("x.y.z") == null && ReleaseVersion.parse("") == null);
+        check("读不出当前版本时也算有更新",
+                ReleaseVersion.parse("1.0.0").isNewerThan(null));
+        check("同一版本不算更新",
+                !ReleaseVersion.parse("1.0.0").isNewerThan(ReleaseVersion.parse("1.0.0")));
 
         System.out.println("\n19. 变形网格：两行模型 → 顶点（GenieMesh）");
         // 不形变时顶点必须落在直线网格上：网格画错一像素，画面上就是整块内容偏移。

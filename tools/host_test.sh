@@ -9,15 +9,15 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 OUT="$ROOT/out/host_test"
+PKG="$ROOT/apk/src/java/com/mws/hypermotion"
 
 rm -rf "$OUT"
 mkdir -p "$OUT/core" "$OUT/test"
 
 echo "== 1. 编译 core（纯 Java，无 Android 依赖）=="
-find "$ROOT/apk/src/java/io/github/mogrowang/hypermotion/core" -name '*.java' -print0 \
-  | xargs -0 javac -nowarn --release 8 -d "$OUT/core"
+find "$PKG/core" -name '*.java' -print0 | xargs -0 javac -nowarn --release 8 -d "$OUT/core"
 
-# 运行时里有三件同样不碰 Android 的东西，放进主机测试：
+# 运行时里有几件同样不碰 Android 的东西，放进主机测试：
 #   rt/WritePoints  事务写入点的分类表 —— 漏掉一个重载就是「开了没效果」；
 #   rt/Reentry      三参 setMatrix 转发出来的调用不能算第二次；
 #   ui/RootShell    root 命令：超时必须是真的，结果按标记回传。
@@ -28,14 +28,13 @@ EXTRA=(
   "ui/RootShell.java"
 )
 for f in "${EXTRA[@]}"; do
-  p="$ROOT/apk/src/java/io/github/mogrowang/hypermotion/$f"
+  p="$PKG/$f"
   if grep -q '^import android' "$p"; then
     echo "错误：$f 引用了 Android，不该进主机测试" >&2
     exit 1
   fi
 done
-javac -nowarn --release 8 -d "$OUT/core" \
-  "${EXTRA[@]/#/$ROOT/apk/src/java/io/github/mogrowang/hypermotion/}"
+javac -nowarn --release 8 -d "$OUT/core" "${EXTRA[@]/#/$PKG/}"
 
 echo "== 2. 编译并运行断言 =="
 # fakes 包里是假的事务类型（必须叫 SurfaceControl / Matrix / Rect，分类表按简单名匹配）。
@@ -44,6 +43,19 @@ java -cp "$OUT/core:$OUT/test" HostTest
 
 if [ "${1:-}" != "--java" ]; then
   echo
-  echo "== 3. Python 参考实现（独立重算文章里的数）=="
+  echo "== 3. 版本号：三条路算出同一个 versionCode =="
+  python3 "$HERE/version.py" selftest
+  for v in 1.0.0-beta.1 1.0.0-beta.49 1.0.0 1.0.1 2.0.0-beta.3 2.0.0; do
+    want="$(python3 "$HERE/version.py" code "$v")"
+    got="$(HYPERMOTION_VERSION="$v" "$ROOT/apk/build.sh" --version | awk '{print $2}')"
+    if [ "$want" != "$got" ]; then
+      echo "错误：${v} 的 versionCode 不一致（build.sh=${got}, version.py=${want}）" >&2
+      exit 1
+    fi
+  done
+  echo "build.sh 与 version.py 一致（6 组）"
+
+  echo
+  echo "== 4. Python 参考实现（独立重算文章里的数）=="
   python3 "$HERE/verify_motion.py"
 fi

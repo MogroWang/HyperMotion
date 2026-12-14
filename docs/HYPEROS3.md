@@ -45,7 +45,7 @@ com.miui.home.launcher.anim.AppLaunchAnimator
 com.miui.home.common.utils.AnimUtils / com.miui.home.launcher.Utilities
 ```
 
-这些**没有一个**被 1.0.0 依赖。硬挂上去的后果是「某个固件版本上静默失效」，比不挂更糟 ——
+这些**没有一个**被模块依赖。硬挂上去的后果是「某个固件版本上静默失效」，比不挂更糟 ——
 用户会以为模块坏了。所以默认路径是 ROM 无关的加法偏移。
 
 ## 四、为什么不依赖 ROM 类也能有效果
@@ -68,7 +68,7 @@ com.miui.home.common.utils.AnimUtils / com.miui.home.launcher.Utilities
 API 102 里，system_server 的正确写法是**虚拟包名 `system`**，不是 `android`
 （`android` 只覆盖它那些 `android:process=":ui"` 的组件）。
 
-**1.3.0 起 `scope.list` 是三个包：**
+**现在 `scope.list` 是三个包：**
 
 ```
 com.miui.home
@@ -117,7 +117,7 @@ adb pull /data/local/tmp/gfx.trace
 
 ### 「开了没效果」怎么定位
 
-**先分清「没注入」和「注入了但没动过」。** 1.5.0 之前这两件事在设置页上长得一模一样：
+**先分清「没注入」和「注入了但没动过」。** 旧版这两件事在设置页上长得一模一样：
 心跳写在 `onFrame` 里，而帧循环只在触摸之后的 1.2 s 内跑 —— 空闲设备上本来就没有心跳。
 现在诊断页把它们拆开：
 
@@ -135,7 +135,7 @@ adb pull /data/local/tmp/gfx.trace
 |---|---|---|
 | `装入 com.miui.home（HyperOS …，总开关 开，…）` | 框架把模块注入了主进程 | 作用域没勾对 / 没重启桌面 / 框架不支持 API 102 |
 | `system_server 已注入：Android 36` + `装入 system（…）` | system_server 那份装上了 | 作用域里没勾 `system`，或勾了没重启手机 |
-| `事务写入点：挂上 N / 认出 M` | 1.4.0 起按重载逐个挂，`setMatrix` 的三个重载 + `setScale` + position/alpha/geometry | N < M 说明有写入点没挂上；N = 0 说明这个固件的 `Transaction` 上没有这些方法 |
+| `事务写入点：认出 N 个：…；挂上 M 个` | 按重载逐个挂，`setMatrix` 的三个重载 + `setScale` + position/alpha/geometry/crop | M < N 说明有写入点没挂上；N = 0 说明这个固件的 `Transaction` 上没有这些方法 |
 | `检测到打开过渡，开始接管` | 接管真的开始了（点图标也会走到这里） | 判据没满足：缩放要 < 0.75、连续两帧放大、写过 ≥ 3 次、速度为正 |
 | `松手 layer=… v=(…) px/s` | 松手时找到了「正在动的图层」 | 见下 |
 
@@ -144,8 +144,8 @@ adb pull /data/local/tmp/gfx.trace
 - `起跳 Δv=(…) px/s` —— 正常，偏移开始工作。
 - `Δv 可以忽略` —— 系统的曲线本来就带着手指的速度，没有可修的东西。
 - `松手：没有正在动的图层，不介入` —— 说明过渡不是由这份代码能看到的写入驱动的：
-  1.3.0 之前这多半意味着「写在 system_server 里」，现在那边也挂了同样的 hook；
-  1.4.0 起 `setMatrix` 的三个重载与 `setScale` 都认领了；如果三个作用域仍然都看不到，
+  旧版这多半意味着「写在 system_server 里」，现在那边也挂了同样的 hook；
+  `setMatrix` 的三个重载、`setScale`、`setCrop` 都认领了；如果三个作用域仍然都看不到，
   就是这个固件用了别的路径，得重新摸。
 
 ## 五·五、重启作用域
@@ -163,7 +163,7 @@ SystemUI 拉回来（被 `am force-stop` 的桌面不会自动重启）；杀不
 输出在独立线程里读，所以超时是真的 —— 旧实现先读输出再 `waitFor`，su 在等用户点「允许」时
 线程永远卡在读上。
 
-1.5.1 又补了三处，因为「报 su 无法运行」的最后一环其实不在命令上：
+又补了三处，因为「报 su 无法运行」的最后一环其实不在命令上：
 
 | 现象 | 真因 |
 |---|---|
@@ -176,10 +176,10 @@ SystemUI 拉回来（被 `am force-stop` 的桌面不会自动重启）；杀不
 `Process.killProcess(myPid())`。系统会把这个进程拉回来，模块跟着重新装入。`system_server`
 不在其中 —— 那个只能重启手机，界面上就是这么说的。
 
-这三条判据取代了 1.0.0 里「看起来什么都没发生」的沉默 —— 那时候有三个 bug
+这三条判据取代了最早那版里「看起来什么都没发生」的沉默 —— 那时候有三个 bug
 （`lastWriteNanos` 从未赋值、两套时间基混用、矩阵复合顺序错）让整条链根本跑不到这里，
-细节见 CHANGELOG 的 1.1.0。1.2.x 的「开了没效果」则是三件事叠在一起：作用域缺 `system`、
-总开关从没被读过、偏移被写到了每一层 —— 见 CHANGELOG 的 1.3.0。
+细节见 CHANGELOG。旧版的「开了没效果」则是三件事叠在一起：作用域缺 `system`、
+总开关从没被读过、偏移被写到了每一层 —— 见 CHANGELOG。
 
 ## 六、要接结构化接管时
 
@@ -213,7 +213,7 @@ f.motion.start(f.from, f.to, vx, vy, vw, tau, spec.windowParams(), g, false, spe
 - [ ] 结构化接管：先在一台机器上把 `LaunchAnimator` 一族的签名记下来，写进
       `Targets` 的候选表并升到 `VERIFIED`。
 - [ ] genie 着色的 uniform 映射在目标固件上核对（`sf_patch.py --print-stock` 会打印原厂着色器）。
-      1.3.0 起写变形的那一段已经接上（`Takeover.writeGenie` → 同一事务的 `setStretchEffect`），
+      现在写变形的那一段已经接上（`Takeover.writeGenie` → 同一事务的 `setStretchEffect`），
       但没有真机证据，所以仍标实验性，并且由 `persist.hypermotion.sf` 挡着不往原厂合成器写。
 - [ ] 桌面缩放 / 背景模糊的通道（`Arbiter.ChannelId.LAUNCHER_SCALE` / `WALLPAPER_BLUR` 已就位，
       但还没有写入端）。

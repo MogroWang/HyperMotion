@@ -106,7 +106,7 @@ o(t0) = 0,  o'(t0) = v_前 − v_后(0)
 代价写在 README 里：一次只能修一段，且要靠「延迟一帧测出新曲线的初速度」来确定 `Δv`
 （`LayerWatch.resolvePending`）。
 
-两个必须守住的实现细节，1.0.0 就是在这上面翻的车：
+两个必须守住的实现细节，最早那版就是在这上面翻的车：
 
 1. **两个时间基不能混。** 速度拟合只用真实时间（它只关心差分），弹簧状态只用运动时钟 τ。
    混用会让求值时刻早于起跳时刻，`Spring.evaluate` 把 t 钳到 0，偏移永远是 0。
@@ -122,7 +122,7 @@ o(t0) = 0,  o'(t0) = v_前 − v_后(0)
 高级设置里留着开关。默认开着的原因很实际：在 Δv ≈ 0 的那些 ROM 上，加法偏移什么都看不出来，
 只有接管才会让画面真的变。
 
-1.3.0 之前这条路的两个缺口：偏移没有绑定目标图层（一帧里所有被写过的图层都吃到同一个偏移，
+旧版这条路的两个缺口：偏移没有绑定目标图层（一帧里所有被写过的图层都吃到同一个偏移，
 `Additive.isFor(id)` 现在挡住），以及变形整条路没接线（见第八节）。
 
 ### 结构化接管（未接入）
@@ -172,7 +172,7 @@ x* = g_(i*),  i* = min{ i : P_i(系统状态, 手势, 飞行记录) }
 |---|---|
 | 传递速度 | `WindowMotion.copyFrom`（打断时把旧飞行的状态整份搬过来）、`MotionController.interrupt` |
 | 从屏幕测量 | `VelocityFit.quadratic()` —— 二次拟合消掉减速对象的偏差；`HostTest` 第 7 组：真值 −2848，直线拟合 −3424，二次拟合 −2848 |
-| 显式清除 | `Takeover.needsClear()` / `clearLayerId()` → `LayerWatch.clearIfNeeded()`：写进别人图层的变形在飞行结束时必须显式清掉（1.3.0 起真的接上了，见第八节） |
+| 显式清除 | `Takeover.needsClear()` / `clearLayerId()` → `LayerWatch.clearIfNeeded()`：写进别人图层的变形在飞行结束时必须显式清掉（现在真的接上了，见第八节） |
 | 迟到的通知 | `FlightRecord.epoch` + `MotionController.isStale` |
 
 ## 七、并行：以记录替代全局阶段
@@ -205,7 +205,7 @@ e(ν) = g ≥ 0 ? √ν : 1 − √(1 − ν)
 `WindowMotion(int rowCount)` 让两者共用同一份代码。`HostTest` 第 9 组用模型本身生成 9 行再
 拟合回来，残差 1.26% 屏宽 —— 与文章说的「约 2%」一致。
 
-### 1.3.0：从模型到 `setStretchEffect` 的那一段
+### 从模型到 `setStretchEffect` 的那一段
 
 1.2.x 里变形只到「模型算得出几何」为止，`Sf.setGenie` 一次都没被调用过。现在接上了：
 
@@ -220,7 +220,7 @@ Takeover（9 行 WindowMotion）
 
 - **和矩阵同一次事务。** 变形与位置/缩放必须同帧出现，所以 `writeGenie` 拿的是
   `chain.getThisObject()` 那个 `Transaction`，不是另开一个。
-- **几何按行数分配。** `ys/ws/cs` 跟着 `rows` 走（`ensureGeometry`）。1.3.0 之前写死 9，
+- **几何按行数分配。** `ys/ws/cs` 跟着 `rows` 走（`ensureGeometry`）。旧版写死 9，
   演示页的 24 行一求值就越界 —— 闪退就是这么来的，`HostTest` 第 13 组是它的回归。
 - **没打补丁就不写。** `persist.hypermotion.sf` 不是 1 时整条路不启用，原厂合成器上
   一次 `setStretchEffect` 都不会发。
@@ -234,18 +234,25 @@ Takeover（9 行 WindowMotion）
    那个事务<b>内部</b>，与它的其它修改必然同帧。API 102 的拦截链让这件事更干净：改过的参数通过
    `chain.proceed(newArgs)` 传下去，调用方复用的 `Matrix` / `float[]` 不会被就地污染。
    同一份 hook（`xposed/TransactionHooks`）被三个作用域共用 —— 桌面、系统界面，以及
-   **system_server**：窗口过渡的矩阵是窗口管理器在那边写的，1.3.0 之前作用域里没有它，
+   **system_server**：窗口过渡的矩阵是窗口管理器在那边写的，旧版作用域里没有它，
    模块就永远看不到那段写入。
 2. **旧的表示在新的表示确认上屏后再移除** —— `MotionController.frame` 里 `pendingFinish`
    在 `listener.onFrame` 之后处理。
 3. **同一图层只用一条提交路径** —— 接管期间该图层的写入被我们统一改写，不再有第二条路径。
 
-### 1.4.0：认领全部重载，并挡住转发造成的重复
+### 认领全部重载，并挡住转发造成的重复
 
 `rt/WritePoints` 按「名字 + 参数形状」认领写入点：`setMatrix` 的三个重载（三参 / 两参 /
-四个 float）、`setScale`、`setPosition`、`setAlpha`、`setGeometry`。1.3.0 只挂了三参那一个，
-固件直接调四参版本或 `setScale` 时模块一次写入都看不到 —— 诊断里写着「写入 0」，
-表现就是「开了没效果」。
+四个 float）、`setScale`、`setPosition`、`setAlpha`、`setGeometry`、`setCrop`。
+旧版只挂了三参那一个，固件直接调四参版本或 `setScale` 时模块一次写入都看不到 ——
+诊断里写着「写入 0」，表现就是「开了没效果」。
+
+`setCrop` 有些过渡拿来把窗口「擦」出来，本版只观察、不改写：裁剪是图层坐标里的绝对矩形，
+矩阵的偏移量纲套不上去。它出现在诊断里是为了让「写入 0」有个解释。
+
+方法用 `getDeclaredMethods()` 沿继承链收集（`getMethods()` 只返回 public 的），按「名字 +
+参数个数」去重；hook id 也带上参数个数 —— 平台对同 id 的处理是「替换」，两个重载撞同一个 id
+就等于只有一个被认领。
 
 四参重载里没有平移（AOSP 的三参版本正是把它和 `setPosition` 配对用的），所以
 `LayerWatch` 单独给了 `onMatrix4` / `patchMatrix4` / `onScale` / `patchScale`：
@@ -270,7 +277,7 @@ setMatrix(sc, matrix, float9) {
 文章要求「以合成器的输出为准」，并给了四步流程。这个仓库里对应的是：
 
 - **回放真实的触摸** → `DemoActivity` 用的是脚本化的手（和文章一样，理由也写在那）；
-  1.4.0 起也能自己上手：点图标打开、按住拖动关闭、飞行途中再按住就是打断。
+  演示页也能自己上手：点图标打开、按住拖动关闭、飞行途中再按住就是打断。
   「手指位置 → 进度」「松手回不回家」抽在 `core/GestureProgress` 里，主机上断言得到。
 - **先旁路，后接管** → `LayerWatch.setTakeover(false)` 就是旁路（只记录、不改写）。
 - **出错时降级** → `MotionRuntime.fail`：连续三次异常自动降级为旁路。

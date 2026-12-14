@@ -1,0 +1,1286 @@
+package com.mws.hypermotion.ui;
+
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AlertDialog;
+import android.app.ProgressDialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.File;
+import java.util.List;
+
+import com.mws.hypermotion.core.ReleaseVersion;
+import com.mws.hypermotion.rt.Prefs;
+
+/**
+ * 设置页：设置 / 诊断 / 关于三页，底部一条悬浮导航。
+ *
+ * <p>为什么把它拆成三页：设置项本身不多，但「诊断」是排查用的长文本，「关于」里又有更新与
+ * 来源，全塞进一个滚动页会让真正需要动手的那几项沉到看不见的地方。三页各管一件事，
+ * 悬浮栏随时可切换，改过的设置也会在设置页顶部留一条「重启作用域后生效」的提示。
+ *
+ * <p>写法与仓库其它部分一致：只用框架自带的 View，不引 AndroidX / Compose。界面跟着系统
+ * 深浅色与主题色走（见 {@link M3}）。
+ */
+public final class SettingsActivity extends Activity {
+
+    private M3 m;
+    private SharedPreferences sp;
+    private FrameLayout content;
+    private M3.NavBar nav;
+    private int tab;
+
+    /** 设置改过但注入进程还没重新装入。 */
+    private boolean dirty;
+    private TextView dirtyHint;
+
+    /** root 探测结果（一次要几秒，缓存起来）。 */
+    private RootShell.Result rootProbe;
+    private boolean rootProbing;
+    private EnvRow rootRow;
+    private EnvRow lsposedRow;
+    private EnvRow installRow;
+
+    /** 上一次「重启作用域」的完整结果（Toast 装不下，放进诊断页）。 */
+    private String lastRestart;
+
+    private TextView updateStatus;
+    private TextView updateProgress;
+    private boolean checking;
+    private volatile boolean downloading;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private boolean finishing;
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        m = new M3(this);
+        sp = getSharedPreferences(Prefs.GROUP, MODE_PRIVATE);
+        setupWindow();
+        setContentView(buildShell());
+        show(0);
+        registerBack();
+        probeEnv();
+    }
+
+    /** 状态栏/导航栏透明、内容延伸到系统栏后面，再由 insets 让开。 */
+    private void setupWindow() {
+        Window w = getWindow();
+        w.setStatusBarColor(Color.TRANSPARENT);
+        w.setNavigationBarColor(Color.TRANSPARENT);
+        if (Build.VERSION.SDK_INT >= 30) {
+            w.setDecorFitsSystemWindows(false);
+        } else {
+            w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
+        applyBarIcons();
+    }
+
+    private void applyBarIcons() {
+        Window w = getWindow();
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                int light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                c.setSystemBarsAppearance(m.dark ? 0 : light, light);
+            }
+        } else {
+            w.getDecorView().setSystemUiVisibility(m.dark ? 0
+                    : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        }
+    }
+
+    private View buildShell() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(m.background);
+
+        content = new FrameLayout(this);
+        root.addView(content, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        FrameLayout barHolder = new FrameLayout(this);
+        barHolder.setPadding(m.dp(16), 0, m.dp(16), m.dp(14));
+        nav = m.navBar(new String[]{"设置", "诊断", "关于"}, 0, new M3.IndexC() {
+            public void onSelect(int index) {
+                show(index);
+            }
+        });
+        barHolder.addView(nav, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM));
+        root.addView(barHolder, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.BOTTOM));
+
+        // 系统栏的高度由 insets 给：内容与悬浮栏都让开，壁纸色铺到边。
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                int top;
+                int bottom;
+                int left;
+                int right;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets b = insets.getInsets(
+                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                    top = b.top;
+                    bottom = b.bottom;
+                    left = b.left;
+                    right = b.right;
+                } else {
+                    top = insets.getSystemWindowInsetTop();
+                    bottom = insets.getSystemWindowInsetBottom();
+                    left = insets.getSystemWindowInsetLeft();
+                    right = insets.getSystemWindowInsetRight();
+                }
+                v.setPadding(left, top, right, bottom);
+                return insets;
+            }
+        });
+        return root;
+    }
+
+    /** 切换页签。 */
+    private void show(int index) {
+        tab = index;
+        if (nav != null) {
+            nav.select(index);
+        }
+        content.removeAllViews();
+        View page = index == 0 ? settingsPage() : index == 1 ? diagPage() : aboutPage();
+        content.addView(page, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    /** 每一页的外壳：滚动 + 统一的内边距。 */
+    private ScrollView page() {
+        ScrollView s = new ScrollView(this);
+        s.setFillViewport(true);
+        s.setClipToPadding(false);
+        s.setPadding(0, 0, 0, m.dp(96));
+        return s;
+    }
+
+    private LinearLayout column() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(m.dp(20), m.dp(22), m.dp(20), m.dp(24));
+        return col;
+    }
+
+    // ---------------------------------------------------------------- 设置
+
+    private View settingsPage() {
+        ScrollView scroll = page();
+        LinearLayout col = column();
+        scroll.addView(col, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        col.addView(m.display("HyperMotion"));
+        LinearLayout badges = new LinearLayout(this);
+        badges.setOrientation(LinearLayout.HORIZONTAL);
+        badges.setPadding(0, m.dp(10), 0, m.dp(2));
+        badges.addView(chip("v" + versionName(), m.primaryContainer, m.onPrimaryContainer));
+        badges.addView(chip("Android " + Build.VERSION.SDK_INT + " · HyperOS " + hyperOs(),
+                m.tertiaryContainer, m.onSurface));
+        // 版本串可能很长（HyperOS 的版本号带机型后缀），窄屏上让它横向滚动而不是被裁掉。
+        android.widget.HorizontalScrollView badgeScroll =
+                new android.widget.HorizontalScrollView(this);
+        badgeScroll.setHorizontalScrollBarEnabled(false);
+        badgeScroll.addView(badges);
+        col.addView(badgeScroll);
+        TextView sub = m.body("把手势动画换成会带手指速度的临界阻尼弹簧：连贯、可打断、可并行。");
+        sub.setPadding(0, m.dp(8), 0, m.dp(4));
+        col.addView(sub);
+
+        // ---- 运行环境
+        col.addView(m.section("运行环境"));
+        LinearLayout env = m.card(m.surface);
+        env.addView(m.gap(m.dp(6)));
+        rootRow = envRow("root", "检测");
+        rootRow.action.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                probeEnv();
+            }
+        });
+        env.addView(rootRow.box);
+        env.addView(m.divider());
+        lsposedRow = envRow("LSPosed / Vector", "打开");
+        lsposedRow.action.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                String p = Env.first(SettingsActivity.this, Env.LSPOSED);
+                if (p == null || !Env.open(SettingsActivity.this, p)) {
+                    toast("没找到模块管理器。先装 LSPosed 或 Vector");
+                }
+            }
+        });
+        env.addView(lsposedRow.box);
+        env.addView(m.divider());
+        installRow = envRow("安装未知应用", "去允许");
+        installRow.action.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                Env.openInstallPermission(SettingsActivity.this);
+            }
+        });
+        env.addView(installRow.box);
+        TextView envNote = m.body("改了作用域要重启对应进程；system_server 只能重启手机。");
+        envNote.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
+        envNote.setPadding(0, m.dp(8), 0, m.dp(10));
+        env.addView(envNote);
+        col.addView(env);
+        refreshEnvRows();
+
+        // ---- 演示
+        col.addView(m.section("演示"));
+        LinearLayout demo = m.card(m.primaryContainer);
+        TextView dt = m.text("运动演示", 16, m.onPrimaryContainer, 600);
+        demo.addView(dt);
+        TextView ds = m.text("文章图 1 的本地复刻：24 行网格、8 个情境、慢放、逐行显示。"
+                + "跑的是同一套引擎，不 root 也能先确认观感。", 12.5f, m.onPrimaryContainer, 400);
+        ds.setAlpha(0.85f);
+        ds.setPadding(0, m.dp(4), 0, m.dp(14));
+        demo.addView(ds);
+        demo.addView(m.button("打开运动演示", m.onPrimaryContainer, m.primaryContainer,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        startActivity(new Intent(SettingsActivity.this, DemoActivity.class));
+                    }
+                }));
+        col.addView(demo);
+
+        // ---- 手感
+        col.addView(m.section("手感"));
+        LinearLayout basic = m.card(m.surface);
+
+        dirtyHint = m.body("改过的设置要重启作用域才会生效。");
+        dirtyHint.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
+        dirtyHint.setPadding(0, m.dp(6), 0, m.dp(6));
+        dirtyHint.setVisibility(dirty ? View.VISIBLE : View.GONE);
+        basic.addView(dirtyHint);
+
+        basic.addView(m.row("启用", "关掉后所有进程保持系统原样（只留旁路记录）",
+                bool(Prefs.K_ENABLED, true), new M3.Compound() {
+                    public void onChanged(boolean v) {
+                        wBool(Prefs.K_ENABLED, v);
+                    }
+                }));
+        basic.addView(m.divider());
+
+        TextView styleTitle = m.title("风格");
+        styleTitle.setPadding(0, m.dp(14), 0, m.dp(2));
+        basic.addView(styleTitle);
+        TextView styleSub = m.body("预设会直接改写高级设置里的四根 response；动过滑块就变成「自定义」。");
+        styleSub.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        styleSub.setPadding(0, m.dp(2), 0, m.dp(8));
+        basic.addView(styleSub);
+        int preset = preset();
+        M3.Segmented seg = new M3.Segmented(m,
+                new String[]{"标准", "跟手", "柔和", "轻快"},
+                preset >= 0 && preset <= 3 ? preset : -1);
+        seg.onChange = new M3.IntC() {
+            public void onChanged(int index) {
+                Prefs.applyPreset(sp, index);
+                markDirty();
+            }
+        };
+        basic.addView(seg);
+        if (preset == Prefs.PRESET_CUSTOM) {
+            TextView custom = m.label("当前：自定义（由高级设置里的滑块决定）");
+            custom.setPadding(0, m.dp(8), 0, 0);
+            basic.addView(custom);
+        }
+        basic.addView(m.divider());
+
+        basic.addView(m.slider("动画速度", "整体快慢。越大越快，1.00× 是默认值",
+                flt(Prefs.K_SPEED, 1f), 0.6f, 1.6f, "×", 100f, new M3.FloatC() {
+                    public void onChanged(float v) {
+                        wFloat(Prefs.K_SPEED, v);
+                    }
+                }));
+        basic.addView(m.divider());
+        basic.addView(m.slider("跟手强度", "松手时交给弹簧的速度占「窗口在屏幕上的速度」的比例。"
+                        + "0% 就是系统原来的曲线",
+                flt(Prefs.K_VELOCITY_GAIN, 1f), 0f, 1.5f, "%", 100f, new M3.FloatC() {
+                    public void onChanged(float v) {
+                        wFloat(Prefs.K_VELOCITY_GAIN, v);
+                    }
+                }));
+        basic.addView(m.divider());
+        basic.addView(m.row("窗口变形（漏斗）", "需要配套的 SurfaceFlinger 补丁；没打补丁时自动不写",
+                bool(Prefs.K_GENIE, true), new M3.Compound() {
+                    public void onChanged(boolean v) {
+                        wBool(Prefs.K_GENIE, v);
+                    }
+                }));
+        col.addView(basic);
+
+        // ---- 生效
+        col.addView(m.section("生效"));
+        LinearLayout apply = m.card(m.surfaceHigh);
+        apply.addView(m.gap(m.dp(6)));
+        apply.addView(m.button("重启作用域（桌面 + 系统界面）", m.primary, m.onPrimary,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        confirmRestart();
+                    }
+                }));
+        TextView note = m.body("只重启桌面与系统界面。system_server 里的那部分（窗口过渡）要重启手机才生效。");
+        note.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
+        note.setPadding(0, m.dp(8), 0, m.dp(10));
+        apply.addView(note);
+        col.addView(apply);
+
+        // ---- 高级设置（折叠）
+        col.addView(m.section("高级"));
+        LinearLayout adv = m.card(m.surface);
+        final LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        final TextView head = m.title("展开高级设置");
+        head.setPadding(0, m.dp(14), 0, m.dp(14));
+        head.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                boolean open = body.getVisibility() != View.VISIBLE;
+                body.setVisibility(open ? View.VISIBLE : View.GONE);
+                head.setText(open ? "收起高级设置" : "展开高级设置");
+            }
+        });
+        adv.addView(head);
+        body.setVisibility(View.GONE);
+        adv.addView(body);
+        buildAdvanced(body);
+        col.addView(adv);
+
+        View foot = m.label("MIT · 设计出自小翁同学丶的同名文章");
+        foot.setPadding(m.dp(4), m.dp(14), 0, 0);
+        col.addView(foot);
+        return scroll;
+    }
+
+    private void buildAdvanced(LinearLayout body) {
+        body.addView(m.row("松手带上速度", "加法偏移：只补一个衰减的误差项，系统曲线继续跑",
+                bool(Prefs.K_ADDITIVE, true), new M3.Compound() {
+                    public void onChanged(boolean v) {
+                        wBool(Prefs.K_ADDITIVE, v);
+                    }
+                }));
+        body.addView(m.divider());
+        body.addView(m.row("接管打开动画", "用弹簧直接驱动图层矩阵，终点取全屏。Δv≈0 的 ROM 上只有它看得出变化",
+                bool(Prefs.K_TAKEOVER, true), new M3.Compound() {
+                    public void onChanged(boolean v) {
+                        wBool(Prefs.K_TAKEOVER, v);
+                    }
+                }));
+        body.addView(m.divider());
+        body.addView(m.row("注入 system_server", "窗口的位置与缩放由窗口管理器在这里写事务。出事时先关这一项",
+                bool(Prefs.K_SYSTEM_SERVER, true), new M3.Compound() {
+                    public void onChanged(boolean v) {
+                        wBool(Prefs.K_SYSTEM_SERVER, v);
+                    }
+                }));
+        body.addView(m.divider());
+        body.addView(m.row("详细日志", "排查用。日志在模块管理器的日志页，筛 HyperMotion",
+                bool(Prefs.K_VERBOSE, false), new M3.Compound() {
+                    public void onChanged(boolean v) {
+                        wBool(Prefs.K_VERBOSE, v);
+                    }
+                }));
+        body.addView(m.divider());
+        body.addView(m.slider("位置 response", "窗口中心。静止松手时 ω ≈ 1.58λ",
+                flt(Prefs.K_POS_RESPONSE, 0.35f), 0.15f, 0.6f, " ms", 1000f, new M3.FloatC() {
+                    public void onChanged(float v) {
+                        wCustom(Prefs.K_POS_RESPONSE, v);
+                    }
+                }));
+        body.addView(m.divider());
+        body.addView(m.slider("尺寸 response", "缩放与宽高",
+                flt(Prefs.K_SCALE_RESPONSE, 0.35f), 0.15f, 0.6f, " ms", 1000f, new M3.FloatC() {
+                    public void onChanged(float v) {
+                        wCustom(Prefs.K_SCALE_RESPONSE, v);
+                    }
+                }));
+        body.addView(m.divider());
+        body.addView(m.slider("布局 response", "宽高比，决定形变的滞后",
+                flt(Prefs.K_LAYOUT_RESPONSE, 0.42f), 0.2f, 0.7f, " ms", 1000f, new M3.FloatC() {
+                    public void onChanged(float v) {
+                        wCustom(Prefs.K_LAYOUT_RESPONSE, v);
+                    }
+                }));
+        body.addView(m.divider());
+        body.addView(m.slider("修正 response", "补速度那个误差项的衰减，比主飞行短",
+                flt(Prefs.K_EXTRA_RESPONSE, 0.28f), 0.12f, 0.5f, " ms", 1000f, new M3.FloatC() {
+                    public void onChanged(float v) {
+                        wCustom(Prefs.K_EXTRA_RESPONSE, v);
+                    }
+                }));
+        body.addView(m.divider());
+        body.addView(m.gap(m.dp(6)));
+        body.addView(m.button("恢复默认设置", m.surfaceHigh, m.onSurface,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        resetDefaults();
+                    }
+                }));
+        body.addView(m.gap(m.dp(8)));
+    }
+
+    // ---------------------------------------------------------------- 诊断
+
+    private View diagPage() {
+        ScrollView scroll = page();
+        LinearLayout col = column();
+        scroll.addView(col, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        col.addView(m.display("诊断"));
+        TextView sub = m.body("分三件事看：进程里有没有模块（装入 / 存活）、有没有真的跑过帧、"
+                + "有没有认出图层写入。三者缺一，原因完全不同。");
+        sub.setPadding(0, m.dp(8), 0, m.dp(6));
+        col.addView(sub);
+
+        LinearLayout card = m.card(m.surface);
+        card.addView(m.gap(m.dp(8)));
+        TextView tv = m.mono(diagText());
+        tv.setTextIsSelectable(true);
+        card.addView(tv);
+        card.addView(m.gap(m.dp(12)));
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.addView(m.action("刷新", new View.OnClickListener() {
+            public void onClick(View v) {
+                show(1);
+            }
+        }), weight());
+        actions.addView(m.action("复制", new View.OnClickListener() {
+            public void onClick(View v) {
+                copy(diagText());
+            }
+        }), weight());
+        actions.addView(m.action("重启作用域", new View.OnClickListener() {
+            public void onClick(View v) {
+                confirmRestart();
+            }
+        }), weight());
+        card.addView(actions);
+        card.addView(m.gap(m.dp(8)));
+        col.addView(card);
+
+        col.addView(m.section("怎么读"));
+        LinearLayout help = m.card(m.surfaceHigh);
+        help.addView(m.gap(m.dp(8)));
+        TextView h = m.body("「未装入」：模块没启用、框架不是 API 102，或进程没重启。先点「重启作用域」。\n\n"
+                + "「装入」有、「存活」停在几秒前：进程被冻结或已经结束。\n\n"
+                + "装入与存活都在，但「最后一帧」很旧：正常 —— 帧循环只在有东西动的时候跑，"
+                + "先滑一下桌面再看。\n\n"
+                + "「写入 0」：过渡不在我们认领的写入点里；「修正 0」且 Δv 很小：系统的曲线本来就带着手指速度。");
+        h.setPadding(0, m.dp(4), 0, m.dp(14));
+        help.addView(h);
+        col.addView(help);
+        return scroll;
+    }
+
+    private String diagText() {
+        StringBuilder b = new StringBuilder();
+        long now = System.currentTimeMillis();
+        for (String pkg : new String[]{"com.miui.home", "com.android.systemui", "system"}) {
+            appendDiag(b, pkg, now, true);
+        }
+        // 桌面的最近任务跑在子进程里，诊断键也分开（见 MotionRuntime.diagBase）。
+        // 没有这个进程时不显示，免得凭空多一行「未装入」。
+        if (sp.getLong("diag.com.miui.home:recents.boot", 0) != 0) {
+            appendDiag(b, "com.miui.home:recents", now, false);
+        }
+        if (lastRestart != null) {
+            b.append("\n上次重启：\n  ").append(lastRestart.replace("\n", "\n  "));
+        }
+        return b.toString();
+    }
+
+    private void appendDiag(StringBuilder b, String pkg, long now, boolean missingHint) {
+        long boot = sp.getLong("diag." + pkg + ".boot", 0);
+        long alive = sp.getLong("diag." + pkg + ".alive", 0);
+        long beat = sp.getLong("diag." + pkg + ".beat", 0);
+        String text = sp.getString("diag." + pkg + ".text", null);
+        String err = sp.getString("diag." + pkg + ".err", null);
+        b.append(pkg).append('\n');
+        if (boot == 0) {
+            b.append(missingHint
+                    ? "  未装入 —— 模块没启用、框架不是 API 102，或进程没重启\n"
+                    : "  未装入（这个进程可能没在跑）\n");
+            return;
+        }
+        b.append("  装入 ").append(ago(now, boot))
+                .append(" · 存活 ").append(alive == 0 ? "未知" : ago(now, alive)).append('\n');
+        b.append("  最后一帧 ").append(beat == 0 ? "还没跑过（没触摸过）" : ago(now, beat)).append('\n');
+        if (err != null && err.length() > 0) {
+            b.append("  已降级：").append(err).append('\n');
+        }
+        if (text != null) {
+            b.append("  ").append(text.replace("\n", "\n  ")).append('\n');
+        }
+    }
+
+    private LinearLayout.LayoutParams weight() {
+        return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+    }
+
+    // ---------------------------------------------------------------- 关于
+
+    private View aboutPage() {
+        ScrollView scroll = page();
+        LinearLayout col = column();
+        scroll.addView(col, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        col.addView(m.display("关于"));
+        col.addView(m.gap(m.dp(4)));
+        TextView line = m.mono("HyperMotion " + versionName()
+                + "\nAndroid " + Build.VERSION.SDK_INT + " · HyperOS " + hyperOs()
+                + "\n包名 " + getPackageName());
+        col.addView(line);
+
+        // ---- 更新
+        col.addView(m.section("更新"));
+        LinearLayout update = m.card(m.surface);
+        update.addView(m.gap(m.dp(6)));
+        updateStatus = m.body("从 GitHub Release 获取。");
+        updateStatus.setPadding(0, m.dp(6), 0, m.dp(8));
+        update.addView(updateStatus);
+        updateProgress = m.label("");
+        updateProgress.setVisibility(View.GONE);
+        updateProgress.setPadding(0, 0, 0, m.dp(8));
+        update.addView(updateProgress);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.addView(m.action("检查更新", new View.OnClickListener() {
+            public void onClick(View v) {
+                checkUpdate();
+            }
+        }), weight());
+        row.addView(m.action("版本列表", new View.OnClickListener() {
+            public void onClick(View v) {
+                showVersionList();
+            }
+        }), weight());
+        update.addView(row);
+        update.addView(m.divider());
+        update.addView(m.row("使用 gh-proxy 下载", "国内直连 GitHub 常常超时；只影响下载，版本列表仍然直连",
+                sp.getBoolean(Prefs.K_GH_PROXY, true), new M3.Compound() {
+                    public void onChanged(boolean v) {
+                        sp.edit().putBoolean(Prefs.K_GH_PROXY, v).commit();
+                    }
+                }));
+        update.addView(m.divider());
+        update.addView(m.row("包含预发布版本", "beta 版可能有新功能，也可能有问题",
+                sp.getBoolean(Prefs.K_ALLOW_BETA, true), new M3.Compound() {
+                    public void onChanged(boolean v) {
+                        sp.edit().putBoolean(Prefs.K_ALLOW_BETA, v).commit();
+                    }
+                }));
+        final TextView proxy = m.label("代理前缀 " + UpdateChecker.proxyPrefix(sp) + "（点这里换）");
+        proxy.setPadding(0, m.dp(8), 0, m.dp(10));
+        proxy.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                chooseProxy(proxy);
+            }
+        });
+        update.addView(proxy);
+        col.addView(update);
+
+        // ---- 来源
+        col.addView(m.section("来源"));
+        LinearLayout src = m.card(m.surfaceHigh);
+        src.addView(m.gap(m.dp(8)));
+        TextView s = m.body("设计与全部公式、测量值来自小翁同学丶的"
+                + "《如何为移动操作系统构建连贯、可打断、可并行的现代手势动画系统》（2026-12-08）。"
+                + "\n\n本仓库把那篇文章的设计约束实现成一个可安装的 HyperOS 3 模块；"
+                + "演示页是它的本地复刻，跑的是同一套引擎。"
+                + "\n\n参考实现：kev1nweng/NothingKit。");
+        s.setPadding(0, m.dp(4), 0, m.dp(12));
+        src.addView(s);
+        LinearLayout links = new LinearLayout(this);
+        links.setOrientation(LinearLayout.HORIZONTAL);
+        links.addView(m.action("读文章", new View.OnClickListener() {
+            public void onClick(View v) {
+                open("https://blog.kev1nweng.space/zh/posts/gesture-motion/");
+            }
+        }), weight());
+        links.addView(m.action("GitHub", new View.OnClickListener() {
+            public void onClick(View v) {
+                open("https://github.com/" + UpdateChecker.REPO);
+            }
+        }), weight());
+        src.addView(links);
+        src.addView(m.gap(m.dp(10)));
+        col.addView(src);
+
+        // ---- 许可
+        col.addView(m.section("许可"));
+        LinearLayout lic = m.card(m.surface);
+        lic.addView(m.gap(m.dp(8)));
+        TextView l = m.body("代码以 MIT 许可发布。文章的文字与图形不属于本仓库。"
+                + "\n\n签名固定：升级可以直接覆盖安装，不需要卸载。");
+        l.setPadding(0, m.dp(4), 0, m.dp(12));
+        lic.addView(l);
+        col.addView(lic);
+        return scroll;
+    }
+
+    // ---------------------------------------------------------------- 环境
+
+    private static final class EnvRow {
+        LinearLayout box;
+        TextView title;
+        TextView detail;
+        TextView action;
+        String name;
+    }
+
+    private EnvRow envRow(String name, String action) {
+        EnvRow r = new EnvRow();
+        r.name = name;
+        r.box = new LinearLayout(this);
+        r.box.setOrientation(LinearLayout.HORIZONTAL);
+        r.box.setGravity(Gravity.CENTER_VERTICAL);
+        r.box.setPadding(0, m.dp(12), 0, m.dp(12));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        r.title = m.title(name);
+        r.detail = m.body("—");
+        r.detail.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
+        r.detail.setPadding(0, m.dp(2), 0, 0);
+        texts.addView(r.title);
+        texts.addView(r.detail);
+        r.box.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        r.action = m.action(action, null);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.leftMargin = m.dp(10);
+        r.box.addView(r.action, lp);
+        return r;
+    }
+
+    /** 重新探测 root（一次要几秒，放后台）与两个「看一眼就知道」的项。 */
+    private void probeEnv() {
+        refreshEnvRows();
+        if (rootProbing) {
+            return;
+        }
+        rootProbing = true;
+        if (rootRow != null) {
+            setEnv(rootRow, false, "检测中…（root 管理器可能弹窗要你允许）");
+        }
+        new Thread(new Runnable() {
+            public void run() {
+                final RootShell.Result r = RootShell.probe(RootShell.SU_PATHS, 8L);
+                ui.post(new Runnable() {
+                    public void run() {
+                        rootProbe = r;
+                        rootProbing = false;
+                        refreshEnvRows();
+                    }
+                });
+            }
+        }, "hypermotion-root-probe").start();
+    }
+
+    private void refreshEnvRows() {
+        if (rootRow == null) {
+            return;
+        }
+        if (rootProbing) {
+            setEnv(rootRow, false, "检测中…");
+        } else if (rootProbe == null) {
+            setEnv(rootRow, false, "点「检测」运行一次 su");
+        } else if (rootProbe.ok()) {
+            setEnv(rootRow, true, rootProbe.output);
+        } else {
+            setEnv(rootRow, false, rootProbe.classification());
+        }
+        if (lsposedRow != null) {
+            String lsp = Env.first(this, Env.LSPOSED);
+            setEnv(lsposedRow, lsp != null, lsp == null ? "没找到：先装 LSPosed 或 Vector"
+                    : Env.packageLabel(this, lsp) + "（" + lsp + "）");
+        }
+        if (installRow != null) {
+            boolean install = Env.canInstall(this);
+            setEnv(installRow, install, install ? "已允许" : "未允许：检查更新后用得到");
+        }
+        if (rootProbe != null && !rootProbe.ok()) {
+            rootRow.detail.setText(rootProbe.classification()
+                    + (rootProbe.trail.length() > 0
+                    ? "\n" + firstLine(rootProbe.trail) : ""));
+        }
+    }
+
+    private void setEnv(EnvRow row, boolean ok, String detail) {
+        if (row == null) {
+            return;
+        }
+        row.title.setText((ok ? "● " : "○ ") + row.name);
+        row.title.setTextColor(ok ? m.primary : m.onSurfaceVariant);
+        row.detail.setText(detail);
+    }
+
+    // ---------------------------------------------------------------- 更新
+
+    private void checkUpdate() {
+        if (checking) {
+            return;
+        }
+        checking = true;
+        setUpdateStatus("正在查询 GitHub…");
+        new Thread(new Runnable() {
+            public void run() {
+                final UpdateChecker.Result r = UpdateChecker.fetch();
+                ui.post(new Runnable() {
+                    public void run() {
+                        checking = false;
+                        if (!r.ok()) {
+                            setUpdateStatus(r.error);
+                            return;
+                        }
+                        final ReleaseVersion cur = UpdateChecker.current(SettingsActivity.this);
+                        UpdateChecker.Release best = null;
+                        for (UpdateChecker.Release x : r.releases) {
+                            if (x.version == null || x.apkUrl == null) {
+                                continue;
+                            }
+                            boolean allowBeta = sp.getBoolean(Prefs.K_ALLOW_BETA, true);
+                            if (x.prerelease && !allowBeta) {
+                                continue;
+                            }
+                            if (x.version.isNewerThan(cur)) {
+                                best = x;
+                                break;
+                            }
+                        }
+                        if (best == null) {
+                            setUpdateStatus("已是最新（v" + (cur == null ? "?" : cur.name()) + "）");
+                            return;
+                        }
+                        setUpdateStatus("发现新版本 v" + best.versionName() + "（" + best.stage() + "）");
+                        offerUpdate(best);
+                    }
+                });
+            }
+        }, "hypermotion-update").start();
+    }
+
+    private void chooseProxy(final TextView label) {
+        final String[] names = UpdateChecker.PROXIES;
+        int checked = 0;
+        String current = UpdateChecker.proxyPrefix(sp);
+        for (int i = 0; i < names.length; i++) {
+            if (names[i].equals(current)) {
+                checked = i;
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("下载代理")
+                .setSingleChoiceItems(names, checked, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface d, int which) {
+                        sp.edit().putString(Prefs.K_GH_PROXY_URL, names[which]).commit();
+                        label.setText("代理前缀 " + UpdateChecker.proxyPrefix(sp) + "（点这里换）");
+                        d.dismiss();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void offerUpdate(final UpdateChecker.Release r) {
+        String body = r.body == null ? "" : r.body.trim();
+        if (body.length() > 600) {
+            body = body.substring(0, 600) + "…";
+        }
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("HyperMotion v" + r.versionName())
+                .setMessage((r.prerelease ? "预发布版本，可能不稳定。\n\n" : "") + body
+                        + "\n\n" + r.date() + (r.size().length() > 0 ? " · " + r.size() : ""))
+                .setNegativeButton("以后", null)
+                .setPositiveButton("下载并安装", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        downloadAndInstall(r);
+                    }
+                })
+                .create();
+        d.setOnShowListener(new DialogInterface.OnShowListener() {
+            public void onShow(DialogInterface dialog) {
+                styleDialog((AlertDialog) dialog);
+            }
+        });
+        d.show();
+    }
+
+    private void showVersionList() {
+        setUpdateStatus("正在获取版本列表…");
+        new Thread(new Runnable() {
+            public void run() {
+                final UpdateChecker.Result r = UpdateChecker.fetch();
+                ui.post(new Runnable() {
+                    public void run() {
+                        if (!r.ok()) {
+                            setUpdateStatus(r.error);
+                            return;
+                        }
+                        final List<UpdateChecker.Release> list = r.releases;
+                        ReleaseVersion cur = UpdateChecker.current(SettingsActivity.this);
+                        String[] items = new String[list.size()];
+                        for (int i = 0; i < list.size(); i++) {
+                            UpdateChecker.Release x = list.get(i);
+                            items[i] = "v" + x.versionName() + "  ·  " + x.stage()
+                                    + (x.date().length() > 0 ? "  ·  " + x.date() : "")
+                                    + (x.version != null && x.version.equals(cur) ? "  （当前）" : "")
+                                    + (x.apkUrl == null ? "  · 无 APK" : "");
+                        }
+                        setUpdateStatus("共 " + list.size() + " 个版本");
+                        if (list.isEmpty()) {
+                            return;
+                        }
+                        new AlertDialog.Builder(SettingsActivity.this)
+                                .setTitle("版本列表")
+                                .setItems(items, new DialogInterface.OnClickListener() {
+                                    public void onClick(DialogInterface d, int which) {
+                                        UpdateChecker.Release x = list.get(which);
+                                        if (x.apkUrl == null) {
+                                            toast("这一版没有可下载的 APK");
+                                        } else {
+                                            downloadAndInstall(x);
+                                        }
+                                    }
+                                })
+                                .setNegativeButton("关闭", null)
+                                .show();
+                    }
+                });
+            }
+        }, "hypermotion-update").start();
+    }
+
+    private void downloadAndInstall(final UpdateChecker.Release r) {
+        if (downloading) {
+            toast("正在下载另一个版本");
+            return;
+        }
+        downloading = true;
+        final ProgressDialog pd = new ProgressDialog(this);
+        pd.setTitle("下载 v" + r.versionName());
+        pd.setMessage("准备中…");
+        pd.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        pd.setMax(100);
+        pd.setCancelable(false);
+        pd.show();
+        new Thread(new Runnable() {
+            public void run() {
+                try {
+                    final File f = UpdateChecker.download(SettingsActivity.this, r, sp,
+                            new UpdateChecker.Progress() {
+                                public void onProgress(final float fraction) {
+                                    ui.post(new Runnable() {
+                                        public void run() {
+                                            if (fraction < 0) {
+                                                pd.setMessage("下载中…");
+                                            } else {
+                                                pd.setProgress(Math.round(fraction * 100));
+                                                pd.setMessage("已下载 " + Math.round(fraction * 100) + "%");
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                    ui.post(new Runnable() {
+                        public void run() {
+                            downloading = false;
+                            pd.dismiss();
+                            setUpdateStatus("已下载 " + f.getName());
+                            install(f);
+                        }
+                    });
+                } catch (final Throwable t) {
+                    ui.post(new Runnable() {
+                        public void run() {
+                            downloading = false;
+                            pd.dismiss();
+                            String msg = t.getMessage() == null ? t.getClass().getSimpleName()
+                                    : t.getMessage();
+                            setUpdateStatus("下载失败：" + msg);
+                            toast("下载失败：" + msg);
+                        }
+                    });
+                }
+            }
+        }, "hypermotion-download").start();
+    }
+
+    /** 用系统安装器打开下载好的 APK。 */
+    private void install(File f) {
+        if (!Env.canInstall(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("需要安装权限")
+                    .setMessage("允许 HyperMotion 安装未知应用，然后重新点一次「检查更新」。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("去允许", new DialogInterface.OnClickListener() {
+                        public void onClick(DialogInterface d, int i) {
+                            Env.openInstallPermission(SettingsActivity.this);
+                        }
+                    })
+                    .show();
+            return;
+        }
+        Uri u = ApkProvider.uriFor(f.getName());
+        Intent i = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(u, ApkProvider.MIME)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(i);
+        } catch (Throwable t) {
+            toast("打不开安装器：" + t.getClass().getSimpleName());
+        }
+    }
+
+    private void setUpdateStatus(String s) {
+        if (updateStatus != null) {
+            updateStatus.setText(s);
+        }
+    }
+
+    // ---------------------------------------------------------------- 重启作用域
+
+    private void confirmRestart() {
+        String msg = "会依次重启：\n"
+                + "· 系统桌面 com.miui.home\n"
+                + "· 系统界面 com.android.systemui\n\n"
+                + "屏幕会黑一两秒，正在进行的操作会中断。\n\n"
+                + "system_server 里的那部分（窗口过渡）要重启手机才生效。";
+        String root = rootLine();
+        AlertDialog d = new AlertDialog.Builder(this)
+                .setTitle("重启作用域？")
+                .setMessage(msg + "\n\n" + root)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("重启", new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        restartScope();
+                    }
+                })
+                .create();
+        d.setOnShowListener(new DialogInterface.OnShowListener() {
+            public void onShow(DialogInterface dialog) {
+                styleDialog((AlertDialog) dialog);
+            }
+        });
+        d.show();
+    }
+
+    private String rootLine() {
+        if (rootProbing) {
+            return "root：正在检测…";
+        }
+        if (rootProbe == null) {
+            return "root：还没检测（点「运行环境」里的检测）";
+        }
+        if (rootProbe.ok()) {
+            return "root：" + rootProbe.output;
+        }
+        return "root 不可用（" + rootProbe.classification() + "）——\n"
+                + "仍然可以重启：模块会在注入进程里自己退出，让系统把它拉回来。";
+    }
+
+    private void restartScope() {
+        toast("正在重启作用域…");
+        new Thread(new Runnable() {
+            public void run() {
+                StringBuilder msg = new StringBuilder();
+                boolean anyFailed = false;
+                boolean askedSelf = false;
+                for (String pkg : new String[]{"com.miui.home", "com.android.systemui"}) {
+                    RootShell.Result r = RootShell.restartProcess(pkg);
+                    msg.append(shortName(pkg)).append('：');
+                    if (r.ok()) {
+                        msg.append(r.output);
+                    } else {
+                        anyFailed = true;
+                        msg.append("root 没跑通");
+                        if (requestSelfRestart(pkg)) {
+                            askedSelf = true;
+                            msg.append("；已请求模块在该进程内自行退出（2 秒内）");
+                        } else {
+                            msg.append("；那个进程里没有模块，只能重启手机");
+                        }
+                    }
+                    msg.append('\n');
+                }
+                if (anyFailed && !askedSelf) {
+                    msg.append(killInBackground()).append('\n');
+                    msg.append("仍不行就在 root 管理器的终端里执行：\n")
+                            .append(RootShell.manualHint("kill -9 $(pidof com.miui.home)")).append('\n');
+                }
+                if (anyFailed) {
+                    msg.append("root 的原因：").append(RootShell.diagnose()).append('\n');
+                }
+                msg.append(askedSelf ? "等三秒，诊断里的「装入」时间会变成新的那一刻"
+                        : "system_server 里的改动要重启手机才生效");
+                final String text = msg.toString();
+                ui.post(new Runnable() {
+                    public void run() {
+                        lastRestart = text;
+                        dirty = false;
+                        toast("重启作用域已执行，结果见诊断页");
+                        refreshDirty();
+                        if (tab == 1) {
+                            show(1);
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private boolean requestSelfRestart(String pkg) {
+        if (sp.getLong("diag." + pkg + ".boot", 0) == 0) {
+            return false;
+        }
+        try {
+            // commit 而不是 apply：这条请求写完不到一秒就要杀进程，异步落盘可能还没写出去。
+            sp.edit()
+                    .putLong(Prefs.K_RESTART, System.currentTimeMillis())
+                    .putString(Prefs.K_RESTART_PKG, pkg)
+                    .commit();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private String killInBackground() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+            if (am == null) {
+                return "拿不到 ActivityManager";
+            }
+            am.killBackgroundProcesses("com.miui.home");
+            am.killBackgroundProcesses("com.android.systemui");
+            return "已尝试结束后台进程（桌面可能已重启，系统界面通常需要 root）";
+        } catch (Throwable t) {
+            return "结束后台进程也失败了：" + t.getClass().getSimpleName();
+        }
+    }
+
+    private static String shortName(String pkg) {
+        int dot = pkg.lastIndexOf('.');
+        return dot < 0 ? pkg : pkg.substring(dot + 1);
+    }
+
+    // ---------------------------------------------------------------- 返回
+
+    /** Android 13 起手势返回走 OnBackInvokedDispatcher；旧版仍然走 onBackPressed。 */
+    private void registerBack() {
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                        android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                        new android.window.OnBackInvokedCallback() {
+                            public void onBackInvoked() {
+                                handleBack();
+                            }
+                        });
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        handleBack();
+    }
+
+    private void handleBack() {
+        if (finishing) {
+            return;
+        }
+        if (tab != 0) {
+            show(0);
+            return;
+        }
+        finishing = true;
+        content.animate().alpha(0f).translationX(m.dp(24)).setDuration(140)
+                .withEndAction(new Runnable() {
+                    public void run() {
+                        finish();
+                        overridePendingTransition(0, 0);
+                    }
+                }).start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        ui.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
+    // ---------------------------------------------------------------- 小工具
+
+    private void markDirty() {
+        dirty = true;
+        refreshDirty();
+    }
+
+    private void refreshDirty() {
+        if (dirtyHint != null) {
+            dirtyHint.setVisibility(dirty ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private View chip(String s, int bg, int fg) {
+        TextView t = m.text(s, 11.5f, fg, 600);
+        t.setBackground(m.shape(bg, 999));
+        t.setPadding(m.dp(10), m.dp(4), m.dp(10), m.dp(4));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.rightMargin = m.dp(8);
+        t.setLayoutParams(p);
+        return t;
+    }
+
+    private boolean bool(String key, boolean def) {
+        return sp.getBoolean(key, def);
+    }
+
+    private float flt(String key, float def) {
+        return sp.getFloat(key, def);
+    }
+
+    private int preset() {
+        return sp.getInt(Prefs.K_PRESET, Prefs.PRESET_STANDARD);
+    }
+
+    /** 写设置一律 commit：紧接着的「重启作用域」会杀进程，异步落盘可能来不及。 */
+    private void wBool(String key, boolean v) {
+        sp.edit().putBoolean(key, v).commit();
+        markDirty();
+    }
+
+    private void wFloat(String key, float v) {
+        sp.edit().putFloat(key, v).commit();
+        markDirty();
+    }
+
+    private void wCustom(String key, float v) {
+        SharedPreferences.Editor e = sp.edit().putFloat(key, v);
+        if (preset() != Prefs.PRESET_CUSTOM) {
+            e.putInt(Prefs.K_PRESET, Prefs.PRESET_CUSTOM);
+        }
+        e.commit();
+        markDirty();
+    }
+
+    private void resetDefaults() {
+        sp.edit().clear().commit();
+        dirty = true;
+        toast("已恢复默认设置；重启作用域后生效");
+        show(0);
+    }
+
+    private void copy(String s) {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("HyperMotion 诊断", s));
+            toast("已复制");
+        } catch (Throwable t) {
+            toast("复制失败：" + t.getClass().getSimpleName());
+        }
+    }
+
+    private void open(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Throwable t) {
+            toast("没有可用的浏览器");
+        }
+    }
+
+    private void styleDialog(AlertDialog d) {
+        try {
+            d.getButton(DialogInterface.BUTTON_POSITIVE).setTextColor(m.primary);
+            d.getButton(DialogInterface.BUTTON_NEGATIVE).setTextColor(m.onSurfaceVariant);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void toast(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private String versionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable t) {
+            return "?";
+        }
+    }
+
+    private String hyperOs() {
+        for (String k : new String[]{"ro.mi.os.version.name", "ro.miui.ui.version.name"}) {
+            try {
+                Class<?> c = Class.forName("android.os.SystemProperties");
+                Object v = c.getMethod("get", String.class, String.class).invoke(null, k, "");
+                if (v != null && String.valueOf(v).length() > 0) {
+                    return String.valueOf(v);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return "?";
+    }
+
+    private static String ago(long now, long then) {
+        long s = Math.max(0, (now - then) / 1000);
+        if (s < 60) {
+            return s + " 秒前";
+        }
+        if (s < 3600) {
+            return (s / 60) + " 分钟前";
+        }
+        return (s / 3600) + " 小时前";
+    }
+
+    private static String firstLine(String s) {
+        if (s == null || s.length() == 0) {
+            return "";
+        }
+        int nl = s.indexOf('\n');
+        String line = nl < 0 ? s : s.substring(0, nl);
+        return line.length() > 160 ? line.substring(0, 160) + "…" : line;
+    }
+}

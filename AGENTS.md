@@ -1,133 +1,275 @@
-# AGENTS.md · 给接手的智能体
+# AGENTS.md · 给接手这个仓库的智能体
 
-这个仓库是把一篇系统级动画文章的<b>设计约束</b>实现成一个可安装的 Android 模块。
-如果你要改它，先读这三段，能省掉大半返工。
+这个仓库把一篇文章的<b>设计约束</b>实现成一个可安装的 HyperOS 3 模块。
+如果你只读一段，读下面三条命令和第一节。
+
+```sh
+./tools/host_test.sh     # 纯 Java 断言 + Python 参考实现 + 版本号一致性，不碰手机
+./apk/build.sh           # 出 out/HyperMotion.apk（只需 Android SDK，不需要 Gradle）
+python3 tools/version.py selftest
+```
+
+改完必须跑前两条。`build.sh` 里有防御：签名指纹对不上、框架 API 被编进 APK、
+`META-INF/xposed/` 三件元数据缺任何一个，都会直接失败。
+
+---
 
 ## 一、这个项目的「真」
 
 **不要为了让功能看起来完整而伪造接入。** 仓库里有一条明确的界线：
 
-- `<b>能验证的</b>`：`core/` 全部、`tools/HostTest.java`、`tools/verify_motion.py`、
-  `ksu-hypermotion/tools/sf_patch.py --selftest`。这些必须在每次提交前跑过。
-- `<b>能跑但依赖设备的</b>`：`rt/`（加法偏移）、`xposed/`（hook）。写的时候守住「失败即降级」，
-  不要假设某台机器上一定解析得到某个类。
-- `<b>实验性的</b>`：`ksu-hypermotion/`（SurfaceFlinger 补丁）。文档里必须继续标成实验性，
+- **能验证的**：`core/` 全部、`tools/HostTest.java`、`tools/verify_motion.py`、
+  `tools/version.py`、`ksu-hypermotion/tools/sf_patch.py --selftest`。每次提交前都要跑过。
+- **能跑但依赖设备的**：`rt/`（观察与改写）、`xposed/`（hook）。写的时候守住「失败即降级」，
+  不要假设某台机器上一定解析得到某个类、某个方法。
+- **实验性的**：`ksu-hypermotion/`（SurfaceFlinger 补丁）。文档里必须继续标成实验性，
   除非有人在真机上跑通并留下了证据。
 
-如果新增一项功能依赖 HyperOS 的私有类名，把它加进 `xposed/Targets.java` 的候选表，并标上
-`Level.CANDIDATE`，同时在 `docs/HYPEROS3.md` 记录你是怎么找的。**不要**把猜测写成事实。
+如果新增一项功能依赖 HyperOS 的私有类名，把它加进 `xposed/Targets.java` 的候选表并标
+`Level.CANDIDATE`，同时在 `docs/HYPEROS3.md` 记下怎么找到的。**不要**把猜测写成事实。
+README 里「没有在真机上验证」这句话，在有人留下证据之前都要保留。
 
-## 二、改代码时不能破坏的性质
+---
+
+## 二、目录地图
+
+```
+apk/
+  version.properties        版本号的唯一来源（x.y.z 或 x.y.z-beta.N）
+  build.sh                  aapt2 / javac / d8 / zipalign / apksigner，无 Gradle
+  keys/                     固定的调试密钥对（故意进仓库，见 signing/README.md）
+  src/AndroidManifest.xml   包名 com.mws.hypermotion；权限、ApkProvider
+  src/res/                  图标、主题、字符串
+  src/resources/META-INF/xposed/
+                            module.prop / java_init.list / scope.list（API 102 三件套）
+  src/java/com/mws/hypermotion/
+    core/                   纯 Java 运动引擎，零 Android 依赖
+      Spring                临界阻尼弹簧的闭式解（唯一允许的求值方式）
+      SpringAlign           把 easeOutExpo 翻译成 ω（T95 相等准则，牛顿法）
+      Channel               单一写入者：retarget / follow / jump
+      Arbiter               事实 → 优先级规则表 → 目标
+      MotionClock           有界步长的统一时钟（c = 2.5）
+      Hysteresis            施密特触发器（停住判定）
+      VelocityFit           最小二乘直线 + 二次拟合
+      Genie                 变形几何：g、e(ν)、f(ν)、N 行拟合到 2 行
+      GenieMesh             两行模型 → drawBitmapMesh 的顶点
+      WindowMotion          一个窗口的 5 根通道 × N 行，可打断、可反转
+      FlightRecord          每段飞行的记录 + 代号（丢弃迟到的通知）
+      MotionController      把上面串成每帧一条流水线
+      GestureProgress       手势 → 进度（绝对映射 + 增量映射 + 松手投影）
+      ReleaseVersion        版本号解析与比较（检查更新用）
+    rt/                     运行时：观察、改写、帧驱动、设置
+      WritePoints           事务写入点的分类表（含 setCrop，只观察）
+      Reentry               三参 setMatrix 转发出来的调用不算第二次
+      LayerWatch            观察每个图层、拟合速度、加法偏移、接管、变形
+      Additive / Takeover   两条改写路径
+      MotionRuntime         注入进程里的单例；诊断、存活线程、重启请求
+      FrameDriver           只在有活动时跑 1.2 s 的 Choreographer 回调
+      TouchTrace / Sf / HLog / Prefs
+    xposed/                 API 102 入口
+      Module                onModuleLoaded / onPackageLoaded / onPackageReady / onSystemServerStarting
+      Hooks                 唯一允许的挂载写法：先试、失败即降级
+      TransactionHooks      按 WritePoints 认领全部重载（桌面与 system_server 共用）
+      LauncherHooks / SystemUiHooks / SystemServerHooks / Targets
+    ui/                     设置页 + 演示
+      M3                    M3E 设计系统：颜色角色、滑块、开关、分段、悬浮导航
+      SettingsActivity      设置 / 诊断 / 关于三页
+      DemoActivity          演示的外壳（情境条、三个开关、返回）
+      DemoView              演示本体：进度驱动的窗口、24 行变形、脚本与实操
+      UpdateChecker         GitHub Release 查询、gh-proxy、下载
+      ApkProvider           把下载的 APK 交给系统安装器（自实现的最小 FileProvider）
+      Env / RootShell       环境检测与 su
+tools/
+  HostTest.java             主机断言（159 项）
+  version.py                版本解析、versionCode、发布类型、CHANGELOG 抽取
+  verify_motion.py          独立重算文章里的数（46 项）
+  fakes/                    假的事务类型（分类表按简单名匹配）
+  host_test.sh
+ksu-hypermotion/            SurfaceFlinger 补丁 + 着色器 + 打补丁工具（实验性）
+docs/                       架构对照、HyperOS 3 适配笔记
+```
+
+---
+
+## 三、版本与发布
+
+- **唯一来源**：`apk/version.properties` 里的 `version=`。不要在任何别处再写一遍版本号。
+- **格式**：`x.y.z`（正式版）或 `x.y.z-beta.N`（预发布，N ∈ 1..49）。
+- **versionCode**（`tools/version.py`，`build.sh` 与 CI 共用同一套算术）：
+
+  ```
+  base    = major·1_000_000 + minor·10_000 + patch·100
+  release = base
+  beta.N  = base − 50 + N
+  ```
+
+  于是 `1.0.0-beta.1` = 999951 < `1.0.0` = 1000000 < `1.0.1` = 1000100。
+  预发布永远小于同号正式版，正式版之间严格递增 —— 这是「覆盖安装」的前提。
+- **发布类型**：CI 读版本号，含 `-beta` 发 Pre-Release，纯 `x.y.z` 发正式 Release。
+  标签 `v<version>` 由发布步骤自动生成，不要手动打。
+- **发布说明**：CI 从 `CHANGELOG.md` 里取同名小节。所以每个版本都要在 CHANGELOG 里有一段。
+- **包名**：`com.mws.hypermotion`。Java 包同名。改名要同时动：manifest、`java/` 目录、
+  `java_init.list`、`Prefs.PKG`、`tools/host_test.sh` 的路径、`tools/HostTest.java` 的 import。
+- **签名**：`apk/keys/` 里的调试密钥跟着仓库走，`build.sh` 会核对证书指纹
+  （`DEBUG_CERT_SHA256`）。换钥匙就必须改那一行，否则装不上旧版本。发布密钥绝不上传。
+
+---
+
+## 四、不能破坏的性质
 
 这几条是文章的核心，测试里都有对应用例。改动前先看 `tools/HostTest.java` 里对应的断言。
 
-1. **弹簧必须闭式求值。** 不许改成逐帧积分。掉帧只应改变采样点，不改变轨迹。
+1. **弹簧必须闭式求值。** 不许改成逐帧积分（`Spring.evaluate`）。掉帧只改变采样点，不改变轨迹。
 2. **重定目标必须保留速度。** `Spring.retarget` 先 `evaluate` 再 `start(value, velocity, ...)`，
    顺序反了或漏传 velocity 就会在每次打断时掉速。
-3. **每个属性只有一个写入者。** 谁要改通道的值，只能走 `retarget` / `follow` / `jump`；
+3. **每个属性只有一个写入者。** 改通道的值只能走 `retarget` / `follow` / `jump`；
    `jump` 必须带原因字符串。别在 hook 里直接写图层。
-4. **时钟要有界。** 所有求值用同一个 τ（`MotionClock.timeNanos()`）。别在别处用
-   `System.nanoTime()` 直接算动画时间。
-5. **到位判定用幅值。** `Spring.isSettled` 用 √(x²+(v/ω)²)，不要改成只看位移 —— 否则
-   高速经过目标时会误判到位。
-6. **收尾在推送之后。** `MotionController.frame` 里 `pendingFinish` 要放在 `listener.onFrame`
-   之后处理，这是「旧的表示在新的表示确认上屏后再移除」的落地。
+4. **时钟要有界。** 所有求值用同一个 τ（`MotionRuntime.tau()`）。别在别处用
+   `System.nanoTime()` 直接算动画时间。速度拟合可以用真实时间 —— 它只关心差分。
+5. **到位判定用幅值。** `Spring.isSettled` 用 √(x²+(v/ω)²)，不要改成只看位移。
+6. **收尾在推送之后。** `MotionController.frame` 里 `pendingFinish` 要在 `listener.onFrame`
+   之后处理。
+7. **窗口只由进度 p 驱动。** 演示页里位置、尺寸、图标、genie 全部是 p 的函数；
+   不要再引入第二套「按绝对坐标摆窗口」的路径（见下一节）。
 
-## 三、动手前
+---
+
+## 五、演示页的进度模型（上滑错乱的根因）
+
+`ui/DemoView` 里窗口的矩形只由 `p` 决定：`p=0` 全屏，`p=1` 图标，
+`rectFor(icon, p)` 在全屏与图标之间线性插值。拖动、松手、飞行改的都是这一个量。
+
+- **拖动**：`p = p0 + towardHome · (fingerY − grabY) / travel`
+  （`GestureProgress.dragged`；`towardHome = −1` 表示往上拖是回家）。
+- **抓住飞行中的窗口**：先 `evaluate`，再用**宽度**反推 `p`，并记下当时的矩形。
+  之后走「偏移形式」`r = grabRect + path(p) − path(grabP)` —— `p = grabP` 时正好重合，
+  第一帧不会跳。绝对坐标映射做不到这一点。
+- **松手**：`p` 的变化率 `vp` 经链式法则换成窗口速度
+  （`vy = vp·(iconCy − fullCy)`，`vw = vp·(iconW − fullW)`），交给 `WindowMotion.start`。
+  不要直接用手指标速度：上滑时窗口在屏幕上的速度明显低于手指。
+- **回家判定**：`GestureProgress.settlesHome(p, vp, 0.12)`，把落点投影到 0.12 s 后看过不过半。
+  不要退回「进度过半 OR 速度够大」的硬切换。
+- **脚本的手**：在 `DOWN` 时记锚点 `(grabP, fingerY)`，之后 `fingerY` 由 `p` 反推
+  （`scriptAnchorY + scriptDir·(p − scriptAnchorP)·travel`），并通过 `drag()` 回到同一个 `p`。
+  不要在脚本里直接写 `fingerY = 高度 × 比例` —— 那又变成两套映射。
+
+绘制：内容烘焙成一张位图，每帧只算 `GenieMesh.verts` 的顶点给 `drawBitmapMesh`。
+**不要**退回「每行一个矩形 + 每行一条渐变」—— 行间台阶就是「画面错位」的来源。
+
+---
+
+## 六、注入链
+
+作用域（`scope.list`）：`com.miui.home` / `com.android.systemui` / `system`。
+`system_server` 里的窗口过渡写入 **必须** 靠第三个，否则「打开应用」那段一次都看不到。
+
+- **子进程也要注入。** 桌面的最近任务常在 `com.miui.home:recents`；旧版把子进程
+  `detach()` 掉，于是从最近任务开始的手势完全没有 hook。每个进程各有一份静态状态，互不影响。
+- **装不上要重试。** `Module.onPackageLoaded` 之后还有 `onPackageReady`；只有真的挂上至少一个
+  写入点才算 `installed`。不要回到「先置 true 再尝试」。
+- **写入点按重载逐个认领。** 分类表在 `rt/WritePoints`，主机测试锁着。
+  新增写入点时改那张表，不要在 hook 里写死签名。`setMatrix` 有三个重载，hook id 带参数个数，
+  否则平台会把它们当成同一个 id 互相替换。
+- **三参 `setMatrix` 自己不落 native。** 它拆成四参 `setMatrix` + `setPosition` 再调一遍，
+  两个调用同样会走进 hook。外层 `proceed` 期间靠 `rt/Reentry` 挡住。
+- **诊断三件事分开**（`diag.<pkg>.boot / alive / beat`）：
+  `boot` 是装入时刻，`alive` 由独立线程每 2 s 写一次，`beat` 只在真的跑过一帧时前进。
+  空闲设备上没有 `beat` 是正常的 —— 帧循环只在被 poke 之后 1.2 s 内续帧。
+  **不要**把它们合回一个键。
+- **`diagTick` 必须在 `finally` 里。** 否则每帧都抛的故障会在第一次异常就把诊断带走。
+- **写入点认领情况写进诊断**：`MotionRuntime.noteWritePoints`，`report()` 里有一行
+  「写入点：认出 N 个 … 挂上 M 个」。用户报「没效果」时先看这一行。
+- **root 探测不要用 `canExecute()` 预筛**。每条候选都真的 exec 一次，errno 留在
+  `RootShell.Result.trail` 里；子进程的 `PATH` 要显式加上各家 su 的目录。
+- **没有 root 也能重启作用域**：设置页写 `restart_request` + 包名，注入进程的存活线程每 2 s
+  看一次，比自己 `bootAt` 新就 `killProcess(myPid())`。**`system_server` 绝不走这条**。
+- **别用 `killall` / `pkill -f`**：toybox 的 `killall` 按 comm 匹配且截到 15 字符；
+  `pkill -f com.miui.home` 会匹配到你自己那条命令行。用 `pidof` 拿 pid 再 `kill`。
+
+---
+
+## 七、设置与更新
+
+- 设置存在模块自己的 `hypermotion` 分组里（`Prefs.GROUP`），注入进程通过框架的
+  `getRemotePreferences` 读同一份。读写两边都用这个 group。
+- **写设置用 `commit()`**，不要用 `apply()`：紧接着可能就请求重启进程，异步落盘来不及。
+- `MotionRuntime.onFrame` 每 2 s 重读一次开关；速度与 response 每帧重读。改完设置仍然建议
+  重启作用域，但能自动跟上的地方就别让用户多点一次。
+- **检查更新**：`ui/UpdateChecker` 直连 `https://api.github.com/repos/MogroWang/HyperMotion/releases`。
+  代理只加在 **APK 下载** 的 URL 前缀上（默认 `https://gh-proxy.com/`），API 不走代理 ——
+  否则版本列表会被镜像缓存拖旧。
+- **安装 APK 不能用 `file://`**（Android 7 起抛 `FileUriExposedException`），也不能引
+  AndroidX 的 `FileProvider`（这个仓库不引第三方依赖）。`ui/ApkProvider` 是最小实现：
+  只读、只暴露 `cache/update/` 下匹配 `[A-Za-z0-9._-]+\.apk` 的文件。
+  改这里要同时顾到：路径校验、`OpenableColumns`、`grantUriPermissions`。
+- **状态栏/导航栏**：Activity 里两条栏都设透明、`setDecorFitsSystemWindows(false)`，
+  再由 `WindowInsets` 把内容让开（`SettingsActivity#setupWindow`、`DemoActivity` 的
+  `setOnApplyWindowInsetsListener`）。不要写死状态栏高度。
+- **返回**：Android 13+ 用 `OnBackInvokedDispatcher`，旧版仍走 `onBackPressed`（两者都留着，
+  minSdk 34 但别假设只有一条路径）。返回先淡出再 `finish()`。
+
+---
+
+## 八、测试与构建
 
 ```sh
-./tools/host_test.sh          # 纯 Java 断言 + Python 参考实现，都不碰手机
-./apk/build.sh                # 出 out/HyperMotion.apk（只需 Android SDK，不需要 Gradle）
+./tools/host_test.sh          # Java 159 项 + Python 46 项 + 版本号 6 组
+./apk/build.sh                # 出包（调试签名，指纹会核对）
+./apk/build.sh --version      # 只打印「版本名 versionCode」，CI 与测试用它核对
+python3 tools/version.py selftest
 ```
 
-改完必跑这两条。`apk/build.sh` 里有防御：libxposed API 只在编译期存在，一旦被编进 APK 直接失败；
-`META-INF/xposed/` 三件元数据缺任何一个也失败 —— 那两件事都会让模块「装上了但完全不加载」，
-而且没有任何报错。调试签名还钉了证书指纹（`DEBUG_CERT_SHA256`），换密钥却不改那一行也会失败 ——
-那正是「签名不固定 → 装不上、只能卸载重装」的守门人。
+主机测试另外编译三件**不许引用 Android** 的文件：`rt/WritePoints.java`、`rt/Reentry.java`、
+`ui/RootShell.java`。脚本里有 `import android` 的守卫 —— 它们各自对应一个「装上了但没效果」的
+真实故障：漏一个重载、偏移被叠两遍、su 卡住时超时形同虚设。
 
-`tools/host_test.sh` 除了 `core/` 还会编译三个**同样不许引用 Android** 的文件：
-`rt/WritePoints.java`、`rt/Reentry.java`、`ui/RootShell.java`（脚本里有 `import android` 的守卫）。
-它们进主机测试是因为各自都对应一个「装上了但没效果」的真实故障 —— 漏一个重载、偏移被叠两遍、
-su 卡住时超时形同虚设。
+`apk/build.sh` 只用 SDK 自带工具链。不要引入 Gradle / Kotlin / AndroidX：
+模块的依赖只有 `android.jar`，多一层构建系统就多一处「在我机器上能编译」。
 
-**只用 API 102。** 入口在 `Module extends XposedModule`，元数据在
-`apk/src/resources/META-INF/xposed/`。不要加 `assets/xposed_init` —— 那是 legacy 入口，
-留着会让同时支持两套 API 的框架重复加载。
+---
 
-**时间基只有两个，别混。** 速度拟合用 `System.nanoTime()`（只关心差分），弹簧状态用
-`MotionRuntime.tau()`（必须和别的通道同一刻）。混用会让 `Spring.evaluate` 把 t 钳到 0，
-偏移永远是 0 —— 1.0.0 就是这么坏的，见 CHANGELOG。
+## 九、已经踩过的坑
 
-## 四、风格
-
-- 注释写「为什么」，不写「做了什么」。代码已经说了做了什么。
-- 涉及文章结论的地方，注释里带上依据（公式、测量值、章节），方便下次对照。
-- 中文注释、英文标识符。对外文档用中文。
-- 不引第三方依赖。没有 AndroidX、没有 Kotlin、没有 Gradle —— 这是刻意的：模块的依赖只有
-  `android.jar`，多一层构建系统就多一处「在我机器上能编译」。
-
-## 四·五、已经踩过的坑
-
-- **心跳不是「进程活着」的信号。** `diagTick` 写在 `onFrame` 里，而帧循环只在被 poke 之后的
-  1.2 s 内续帧（poke 来自触摸、活动中的接管、手势区探针）。空闲设备上本来就没有心跳，这与
-  「注入了」不矛盾。1.5.0 之前诊断把两者混成一句「未检测到心跳 = 没注入」，把人引向错的
-  方向。现在 `boot`（装入时刻）/ `alive`（独立线程每 2 s）/ `beat`（跑过一帧）是三个键。
-  **改诊断时不要把它们合回去**，也不要把存活写入挪回主线程（那是框架侧 IPC，会拖住触摸按下）。
-- **`diagTick` 必须在 `finally` 里。** 它原来在 try 的末尾、`layerWatch.frame()` 之后：
-  一个每帧都抛的故障会让诊断在第一次异常就失明，而 `degraded` 之后 `onFrame` 第一行就 return
-  —— 页面只剩「没心跳」，恰好是最误导的那一句。降级原因由 `fail()` 立刻落盘。
-- **演示页的变形不要「一行一个矩形」。** 1.4.0 是每行画一个自己的矩形 + 每行一条独立渐变 +
-  一行一条深色带，24 行叠起来就是 24 条带子，行间有台阶、内容被切成 24 份 —— 看起来像
-  「错位」。现在是内容烘焙成一张位图，每帧只算 `drawBitmapMesh` 的顶点（`core/GenieMesh`），
-  物理模型仍是每行一根弹簧、着色器只吃两行、绘制加密到 48 行。
-- **`g` 由图标在窗口中的纵向位置决定，图标在正中时形变是零。** 演示里把图标网格放在 0.30h
-  时 `g ≈ −0.1`，画面上几乎看不出变形；现在从 0.15h 起、默认目标取第一行（`g ≈ −0.47`）。
-  调整桌面布局时记得这一点，否则会误以为「变形没接上」。
-
+- **心跳不是「进程活着」的信号。** 帧循环只在被 poke 之后续帧，空闲设备上本来就没有 `beat`。
+- **`g` 由图标在窗口中的纵向位置决定，图标在正中时形变是零。** 演示里网格从 0.10h 起，
+  否则会误以为「变形没接上」。
+- **`WindowMotion` 的网格数组长度必须跟着行数走。** 写死成 `Genie.ROWS` 时，24 行的演示一
+  `evaluate` 就 `ArrayIndexOutOfBoundsException`。新增按行数变化的缓冲时照这个规矩来。
+- **`WindowMotion.start()` 只摆弹簧，不更新网格缓存。** 之后不立刻 `evaluate()`，第一帧会拿
+  全 0 的 `ws/cs/ys` 去建形状（零宽的行）。
 - **自定义 View 上 `setClickable(true)` 不等于有反应。** 它会吃掉触摸，`performClick()` 什么
-  也不做。`M3.Pill` 就这么「不灵敏」过一版：只有点文字区域能触发整行的监听器。
-- **`WindowMotion.start()` 只摆弹簧，不更新网格缓存。** 不在之后立刻 `evaluate()` 一次，
-  第一帧会拿全 0 的 `ws/cs/ys` 去建渐变色标（零宽的行）—— 看上去像崩溃或无内容。
-- **`WindowMotion` 的网格数组长度必须跟着 `rows` 走。** 1.3.0 之前 `ys/ws/cs` 写死成
-  `new double[Genie.ROWS]`（9），而演示页用 24 行 —— 一 `evaluate` 就
-  `ArrayIndexOutOfBoundsException`，点「运动演示」当场闪退。宿主机测试只覆盖 9 行，
-  所以从没抓到。现在按行数分配，`ensureGeometry` 在 `start/update/copyFrom` 里都兜一遍，
-  测试里有一组 24 行的回归用例。**新增按行数变化的缓冲时，照这个规矩来。**
-- **apksigner 的 `--key` 只吃 DER 的 PKCS#8。** 喂 PEM 会报
-  `Not an RSA, EC, or DSA private key` —— 它按 DER 解头几个字节取算法 OID，
-  `-----BEGIN` 那行让它读不出来。所以调试私钥是 `apk/keys/debug-key.pk8`，
-  `.pem` 只是给人看的副本，`build.sh` 会核对两者是同一把钥匙。
-- **事务写入点必须按重载逐个认领。** 1.3.0 只挂了 `setMatrix(sc, Matrix, float[])`，
-  固件直接调四参 `setMatrix` 或 `setScale` 时模块**一次写入都看不到**（诊断里「写入 0」）。
-  分类表在 `rt/WritePoints`，主机测试里锁着；新增写入点时改那张表，别在 hook 里写死签名。
-- **三参 `setMatrix` 自己不落 native。** AOSP 里它把矩阵拆成四参 `setMatrix` + `setPosition`
-  再调一遍，这两个调用同样会走进 hook —— 同一帧被观测两次、偏移被叠两遍。
-  外层 `proceed` 期间靠 `rt/Reentry` 挡住，别把它当多余的间接层删掉。
-- **`su` 的候选路径不要用 `canExecute()` 预筛。** 预筛会把 KernelSU / APatch 那种「文件在、
-  但当前域 stat 不到可执行位」的 su 直接跳过，最后一个都没试，只报一句「没有可用的 su」——
-  1.5.1 之前的「su 无法运行」就是这个。每条候选都真的 exec 一次，errno 留在
-  `RootShell.Result.trail` 里；子进程的 `PATH` 要显式加上各家 su 的目录（前缀，别覆盖）。
-- **没有 root 也能重启作用域：让注入进程自己退出。** 设置页写 `restart_request` + 包名，
-  注入进程的存活线程每 2 s 看一次，比自己 `bootAt` 新就 `killProcess(myPid())`。
-  **`system_server` 绝不走这条**（那是整机重启），这个判断在 `honorRestartRequest` 里，别删。
-- **演示页里「一碰就重置」是最容易犯的错。** `ACTION_DOWN` 里必须 `enterManual()`（停脚本、
-  保留窗口），不能用 `playManual()` —— 后者会 `reset()`，正在飞的窗口当场消失、桌面缩放跳回去。
-- **交接要留到真实图标出现。** 「立刻藏」模式下飞行窗口与真实图标之间那一帧两边都没有，
-  桌面上就是一次闪缺；`flyingUntil` 至少取到 `iconFrom`。图 11 的差别看的是真实图标的时刻。
-- **抓住飞行中的窗口要从「抓住的那一点」接续。** 进度按手指绝对位置算的话，第一帧会把窗口
-  拽到手指算出来的位置（一次明显的跳变）。`beginDrag` 记下 `grabP`/`grabY`，`drag` 从那里接着算。
-- **别用 `killall` / `pkill -f` 重启进程。** toybox 的 `killall` 按 comm 匹配，comm 被截到
-  15 个字符（`com.android.systemui` 有 20 个）；`pkill -f com.miui.home` 会匹配到我们自己那条
-  命令行，把自己的 shell 杀掉。用 `pidof` 拿 pid 再 `kill`，让系统自己把进程拉回来。
-- **「先读输出再 `waitFor(timeout)`」的超时是假的。** 读输出会阻塞到子进程关管道，
-  su 在等用户点「允许」时线程永远卡在读上。输出必须在独立线程里读（`ui/RootShell`）。
+  也不做。
+- **演示页里「一碰就重置」是最容易犯的错。** `ACTION_DOWN` 里要 `enterManual()`（停脚本、
+  保留窗口），不能 `reset()`。
+- **`drawBitmapMesh` 在个别 GPU/软件画布上会抛。** 捕获后退回纯色矩形，别闪退。
+- **apksigner 的 `--key` 只吃 DER 的 PKCS#8。** 调试私钥是 `apk/keys/debug-key.pk8`，`.pem`
+  只是给人看的副本，`build.sh` 会核对两者是同一把钥匙。
+- **su 的候选路径不要用 `canExecute()` 预筛。** KernelSU / APatch 的 su 常常「文件在、但当前域
+  stat 不到可执行位」，预筛会让它一个都不试。
+- **「先读输出再 `waitFor(timeout)`」的超时是假的。** 输出必须在独立线程里读。
+- **CJK 紧跟在 `$VAR` 后面要写成 `${VAR}`。** macOS 的 bash 3.2 会把全角括号算进变量名，
+  `set -u` 下直接报 unbound variable（`build.sh` 与 `host_test.sh` 都踩过）。
 
-## 五、别做的事
+---
+
+## 十、别做的事
 
 - 不要为了让代码「看起来完整」而实现一个空壳功能然后声称它能用。
 - 不要在没有真机证据的情况下把「实验性」改成「已验证」。
 - 不要提交 `signing/` 下的密钥材料、`out/`、以及任何抓下来的固件 binary。
-  **唯一的例外是 `apk/keys/`**：调试密钥对是故意跟着仓库走的，签名固定才能覆盖安装，
-  理由和换钥匙的手续写在 `signing/README.md`。发布密钥（`release.jks`）仍然绝不上传。
-- 不要碰 `personal_files_safety` 那类目录（Desktop / Downloads 等）；这个项目只需要仓库内的路径。
+  **唯一的例外是 `apk/keys/`**：调试密钥对是故意跟着仓库走的，签名固定才能覆盖安装。
+- 不要改 `apk/keys/` 却不改 `DEBUG_CERT_SHA256`；也不要在发布时用那把调试密钥。
+- 不要在演示页里再写第二套坐标映射（见第五节）。
+- 不要碰 `personal_files_safety` 那类目录（Desktop / Downloads 等）；只动仓库内路径。
 
+---
+
+## 十一、加功能时的检查清单
+
+1. 纯逻辑放 `core/`，并在 `HostTest` 里加断言（主机上能跑，才算「能验证」）。
+2. 涉及 Android 的放 `rt/` / `ui/`，所有入口都做「失败即降级」，异常不许冒到框架回调之外。
+3. 新增设置项：`Prefs` 加键（发布后不改名）→ 设置页加控件（写 `commit()`）→
+   注入侧读它（必要时 `applyPrefs` 每 2 s 同步）。
+4. 新增 hook：走 `Hooks.hook`，给稳定的 id，异常退回 `proceed()`；在诊断里留一行。
+5. 改了行为：更新 `CHANGELOG.md` 的同版本小节（CI 直接把它当发布说明）。
+6. 跑 `./tools/host_test.sh` 与 `./apk/build.sh`，再 `git status` 看有没有混进产物。

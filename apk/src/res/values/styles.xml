@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!--
+      系统栏交给代码处理：Activity 在 onCreate 里把两条栏都设成透明、内容延伸到栏后面，
+      再由 WindowInsets 把内容让开（见 SettingsActivity#setupWindow）。主题里只留底色，
+      免得冷启动那一帧闪出一块不透明的栏。
+    -->
     <style name="HyperMotionTheme" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#FFF7F7F8</item>
-        <item name="android:statusBarColor">#FFF7F7F8</item>
-        <item name="android:navigationBarColor">#FFF7F7F8</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:windowActionModeOverlay">true</item>
     </style>
 </resources>

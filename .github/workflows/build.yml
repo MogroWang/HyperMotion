@@ -1,13 +1,13 @@
-# 构建、测试、出包。
+# 测试 → 出包 → 发布。
 #
-# 三段：
-#   test  —— 纯主机测试（不需要 Android SDK）
-#   apk   —— 用 SDK 自带工具链出 APK（不需要 Gradle）
-#   release —— 只在打 tag 时跑，把 APK 挂到 Release 上
+# 版本号只有一个来源：apk/version.properties（就在这次提交里）。
+#   · 含 -beta  → 预发布（Pre-Release）
+#   · 纯 x.y.z  → 正式版（Release）
+# 标签由发布步骤按版本号生成（v1.0.0-beta.1 / v1.0.0），不需要手动打 tag。
 #
 # 发布签名用仓库 secrets：KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS。
-# 没有这几项时用 apk/keys/ 里那把跟着仓库走的调试密钥 —— 签名固定，能直接覆盖安装，
-# 但私钥是公开的，不要用它发布。
+# 没有这几项时用 apk/keys/ 里那把跟着仓库走的调试密钥 —— 签名固定，可直接覆盖安装，
+# 但私钥是公开的，不适合正式分发。
 
 name: build
 
@@ -43,12 +43,13 @@ jobs:
         with:
           python-version: '3.12'
 
-      # 这两步都不需要 Android SDK：core 是纯 Java，补丁工具是纯 Python。
-      - name: Java 断言（107 项）
-        run: ./tools/host_test.sh --java
+      # 不需要 Android SDK：core 是纯 Java，补丁工具是纯 Python。
+      - name: 版本工具自检
+        run: python3 tools/version.py selftest
 
-      - name: Python 参考实现（46 项）
-        run: python3 tools/verify_motion.py
+      # Java 断言 + 版本号一致性（build.sh 与 version.py）+ Python 参考实现
+      - name: 引擎断言
+        run: ./tools/host_test.sh
 
       - name: 补丁工具自检
         run: python3 ksu-hypermotion/tools/sf_patch.py --selftest
@@ -62,6 +63,9 @@ jobs:
       KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
       KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+    outputs:
+      version: ${{ steps.v.outputs.name }}
+      kind: ${{ steps.v.outputs.kind }}
     steps:
       - uses: actions/checkout@v4
 
@@ -71,20 +75,34 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: 'platforms;android-36 build-tools;36.0.0'
           log-accepted-android-sdk-licenses: true
 
-      - name: 版本号取自 tag
-        if: startsWith(github.ref, 'refs/tags/v')
+      # 版本号从提交里的 apk/version.properties 读；tag 只作为覆盖项。
+      - name: 识别版本
+        id: v
         run: |
+          set -euo pipefail
           V="${GITHUB_REF_NAME#v}"
+          if [[ ! "$GITHUB_REF" == refs/tags/v* ]]; then
+            V="$(python3 tools/version.py name)"
+          fi
+          KIND="$(python3 tools/version.py kind "$V")"
+          CODE="$(python3 tools/version.py code "$V")"
+          echo "name=$V" >> "$GITHUB_OUTPUT"
+          echo "kind=$KIND" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "HYPERMOTION_VERSION=$V" >> "$GITHUB_ENV"
-          # 1.2.3 → 10203，够用了
-          CODE=$(echo "$V" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')
           echo "HYPERMOTION_VERSION_CODE=$CODE" >> "$GITHUB_ENV"
+          echo "### 版本 $V（$KIND，code $CODE）" >> "$GITHUB_STEP_SUMMARY"
 
       - name: 准备发布签名
         if: env.KEYSTORE_BASE64 != ''
@@ -109,6 +127,11 @@ jobs:
           APK=out/HyperMotion.apk
           "$BT/apksigner" verify --print-certs "$APK"
           "$BT/aapt2" dump badging "$APK" | head -3
+          # 包名与 versionCode 必须和这次提交的版本对得上
+          "$BT/aapt2" dump badging "$APK" | grep -q "package: name='com.mws.hypermotion'" \
+            || { echo "错误：包名不是 com.mws.hypermotion" >&2; exit 1; }
+          "$BT/aapt2" dump badging "$APK" | grep -q "versionCode='${HYPERMOTION_VERSION_CODE}'" \
+            || { echo "错误：versionCode 与版本号不符" >&2; exit 1; }
           # API 102 的三件元数据必须都在，否则框架根本不会加载模块
           for f in META-INF/xposed/module.prop META-INF/xposed/java_init.list META-INF/xposed/scope.list; do
             unzip -p "$APK" "$f" >/dev/null || { echo "错误：缺 $f" >&2; exit 1; }
@@ -136,24 +159,55 @@ jobs:
 
   release:
     name: 发布
-    if: startsWith(github.ref, 'refs/tags/v')
+    # 只在主分支与 tag 上发布；PR 只跑测试与出包。
+    if: github.event_name != 'pull_request'
     needs: apk
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - uses: actions/download-artifact@v4
         with:
           name: HyperMotion-apk
           path: dist
 
+      - name: 组装说明
+        env:
+          V: ${{ needs.apk.outputs.version }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## HyperMotion $V"
+            echo
+            python3 tools/version.py notes "$V"
+            echo
+            echo "---"
+            echo
+            echo "**安装**：下载 \`HyperMotion.apk\` 直接覆盖安装（签名固定，无需卸载）。"
+            echo "需要 HyperOS 3（Android 16）+ root（KernelSU / Magisk）+ LSPosed 或 Vector（libxposed API 102）。"
+            echo
+            echo "装好后在模块管理器里启用并勾选作用域：\`com.miui.home\`、\`com.android.systemui\`、\`system\`，"
+            echo "然后在 App 里点「重启作用域」。"
+          } > release-notes.md
+
+      - name: 清掉同名的旧 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete "v${{ needs.apk.outputs.version }}" --yes --cleanup-tag || true
+
       - name: 建 Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ needs.apk.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: v${{ needs.apk.outputs.version }}
+          body_path: release-notes.md
+          prerelease: ${{ needs.apk.outputs.kind == 'prerelease' }}
+          make_latest: ${{ needs.apk.outputs.kind == 'release' }}
           files: dist/HyperMotion.apk
-          generate_release_notes: true
-          body: |
-            对应 CHANGELOG.md 中同一版本的条目。
-
-            安装需要 HyperOS 3（Android 16）+ root + LSPosed / Vector。
-            变形（genie）另需按自己的固件构建 `ksu-hypermotion`，见 README。
+          fail_on_unmatched_files: true
