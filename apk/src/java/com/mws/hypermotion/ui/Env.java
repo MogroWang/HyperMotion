@@ -23,10 +23,18 @@ import java.io.File;
  */
 final class Env {
 
-    /** LSPosed（新旧包名）、Vector、以及各家 root 管理器。 */
+    /**
+     * LSPosed（新旧包名）、Vector、以及各家 root 管理器。
+     *
+     * <p>光列在这里还不够：Android 11 起应用默认看不到别的应用，必须在
+     * {@code AndroidManifest.xml} 的 {@code <queries>} 里也声明一遍，否则
+     * {@code getPackageInfo} 会抛 {@code NameNotFoundException} —— 表现就是
+     * 「明明装了、也启用了，App 里却说没找到」。
+     */
     static final String[] LSPOSED = {
             "org.lsposed.manager",
             "io.github.lsposed.manager",
+            "com.lsposed.manager",
             "org.lsposed.vector",
     };
     static final String[] ROOT_MANAGERS = {
@@ -128,6 +136,26 @@ final class Env {
             }
         }
         return b.toString().trim();
+    }
+
+    /**
+     * 三个作用域进程里最近一次「装入」的时刻（毫秒）；0 表示一个都没装进去。
+     *
+     * <p>它比「管理器装没装」更接近用户真正想知道的事：模块有没有进到进程里。
+     * 管理器包名各家不同，而且会被包可见性挡住，注入时间戳不会。
+     */
+    static long lastInjected(android.content.SharedPreferences sp) {
+        long best = 0;
+        String[] keys = {
+                "com.miui.home", "com.android.systemui", "system", "com.miui.home:recents",
+        };
+        for (String p : keys) {
+            long t = sp.getLong("diag." + p + ".boot", 0);
+            if (t > best) {
+                best = t;
+            }
+        }
+        return best;
     }
 
     static String packageLabel(Context c, String pkg) {

@@ -789,8 +789,20 @@ public final class SettingsActivity extends Activity {
         }
         if (lsposedRow != null) {
             String lsp = Env.first(this, Env.LSPOSED);
-            setEnv(lsposedRow, lsp != null, lsp == null ? "没找到：先装 LSPosed 或 Vector"
-                    : Env.packageLabel(this, lsp) + "（" + lsp + "）");
+            boolean injected = Env.lastInjected(sp) > 0;
+            if (lsp != null && injected) {
+                setEnv(lsposedRow, true, Env.packageLabel(this, lsp) + "（" + lsp + "）· 已注入");
+            } else if (lsp != null) {
+                // 装了、但目标进程还是旧的：这才是「启用了却没效果」的常见状态。
+                setEnv(lsposedRow, false, Env.packageLabel(this, lsp) + "（" + lsp
+                        + "）· 还没有进程装入，点「重启作用域」");
+            } else if (injected) {
+                // 管理器被系统挡住时也可能看不到包名，但注入是真的。
+                setEnv(lsposedRow, true, "已注入（管理器包不可见，不影响使用）");
+            } else {
+                setEnv(lsposedRow, false, "没找到：先装 LSPosed 或 Vector，"
+                        + "并在模块管理器里启用 HyperMotion");
+            }
         }
         if (installRow != null) {
             boolean install = Env.canInstall(this);
