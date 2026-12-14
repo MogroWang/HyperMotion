@@ -820,6 +820,11 @@ public final class SettingsActivity extends Activity {
                 setEnv(lsposedRow, true, (lsp != null
                         ? Env.packageLabel(this, lsp) + "（" + lsp + "）" : "管理器包不可见")
                         + " · 已注入 " + log.process);
+            } else if (log != null && !log.ok) {
+                // 读不到日志 ≠ 没注入：多半是 root 没授权。别把「不知道」说成「没有」。
+                setEnv(lsposedRow, false, (lsp != null
+                        ? Env.packageLabel(this, lsp) + "（" + lsp + "）· " : "")
+                        + "读不到模块日志，无法判断是否已注入（去「诊断」页看原因）");
             } else if (lsp != null) {
                 // 装了、但日志里没有任何装入记录：模块没被加载，或进程还是旧的。
                 setEnv(lsposedRow, false, Env.packageLabel(this, lsp) + "（" + lsp
