@@ -639,6 +639,37 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         check("同一版本不算更新",
                 !ReleaseVersion.parse("1.0.0").isNewerThan(ReleaseVersion.parse("1.0.0")));
 
+        System.out.println("\n18c. 进度 → 矩形：拖动不能把窗口拽偏");
+        // 上滑错乱的核心：窗口按「路径」摆，拖动按「增量 + 偏移」接续。
+        Rect full = new Rect(0, 0, 1080, 2400);
+        Rect iconR = new Rect(300, 300, 480, 480);
+        Rect out = new Rect();
+        WindowPath.rectAt(full, iconR, 0f, out);
+        check("p=0 是全屏", out.left == 0 && out.right == 1080
+                && out.top == 0 && out.bottom == 2400);
+        WindowPath.rectAt(full, iconR, 1f, out);
+        check("p=1 是图标", out.left == 300 && out.right == 480
+                && out.top == 300 && out.bottom == 480);
+        WindowPath.rectAt(full, iconR, 0.5f, out);
+        check("p=0.5 在两者之间", out.width() == 630 && out.centerX() == 465,
+                "w=" + out.width() + " cx=" + out.centerX());
+
+        // 抓取时的矩形故意偏离路径（模拟飞行中各根弹簧的滞后不同）。
+        Rect grab = new Rect(120, 500, 900, 2100);
+        WindowPath.draggedRect(full, iconR, grab, 0.4f, 0.4f, out);
+        check("p 不变时矩形与抓取时完全重合（不跳）",
+                Math.abs(out.left - grab.left) < 1e-4 && Math.abs(out.top - grab.top) < 1e-4
+                        && Math.abs(out.right - grab.right) < 1e-4
+                        && Math.abs(out.bottom - grab.bottom) < 1e-4, out.toString());
+        WindowPath.draggedRect(full, iconR, grab, 0.4f, 0.6f, out);
+        Rect pathStart = new Rect();
+        Rect pathNow = new Rect();
+        WindowPath.rectAt(full, iconR, 0.4f, pathStart);
+        WindowPath.rectAt(full, iconR, 0.6f, pathNow);
+        near("之后沿路径的相对位移（左）", out.left,
+                grab.left + (pathNow.left - pathStart.left), 1e-3);
+        check("进度越大窗口越小", out.width() < grab.width());
+
         System.out.println("\n19. 变形网格：两行模型 → 顶点（GenieMesh）");
         // 不形变时顶点必须落在直线网格上：网格画错一像素，画面上就是整块内容偏移。
         float[] v = new float[(8 + 1) * (2 + 1) * 2];

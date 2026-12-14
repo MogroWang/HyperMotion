@@ -80,7 +80,7 @@ apk/
       ApkProvider           把下载的 APK 交给系统安装器（自实现的最小 FileProvider）
       Env / RootShell       环境检测与 su
 tools/
-  HostTest.java             主机断言（159 项）
+  HostTest.java             主机断言（165 项）
   version.py                版本解析、versionCode、发布类型、CHANGELOG 抽取
   verify_motion.py          独立重算文章里的数（46 项）
   fakes/                    假的事务类型（分类表按简单名匹配）
@@ -213,7 +213,7 @@ docs/                       架构对照、HyperOS 3 适配笔记
 ## 八、测试与构建
 
 ```sh
-./tools/host_test.sh          # Java 159 项 + Python 46 项 + 版本号 6 组
+./tools/host_test.sh          # Java 165 项 + Python 46 项 + 版本号 6 组
 ./apk/build.sh                # 出包（调试签名，指纹会核对）
 ./apk/build.sh --version      # 只打印「版本名 versionCode」，CI 与测试用它核对
 python3 tools/version.py selftest

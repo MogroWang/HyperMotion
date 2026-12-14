@@ -29,6 +29,7 @@ import com.mws.hypermotion.core.MotionSpec;
 import com.mws.hypermotion.core.Rect;
 import com.mws.hypermotion.core.VelocityFit;
 import com.mws.hypermotion.core.WindowMotion;
+import com.mws.hypermotion.core.WindowPath;
 import com.mws.hypermotion.rt.HLog;
 
 /**
@@ -618,14 +619,9 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         int dir = GestureProgress.towardHome(iconCy(w.icon), full.centerY());
         float p = GestureProgress.dragged(w.grabP, fingerY - w.grabY, travel, dir);
         w.p = p;
-        Rect base = rectFor(w.icon, w.grabP, scratchRect);
-        Rect target = rectFor(w.icon, p, new Rect());
-        // 偏移形式：p = grabP 时正好是抓住那一刻的矩形，不会跳。
-        Rect r = new Rect(w.grabRect.left + target.left - base.left,
-                w.grabRect.top + target.top - base.top,
-                w.grabRect.right + target.right - base.right,
-                w.grabRect.bottom + target.bottom - base.bottom);
-        w.motion.follow(r, tau);
+        // 增量 + 偏移：p = grabP 时正好是抓住那一刻的矩形，不会跳（见 WindowPath）。
+        WindowPath.draggedRect(full, iconRect(w.icon), w.grabRect, w.grabP, p, scratchRect);
+        w.motion.follow(scratchRect, tau);
         facts.gestureProgress = p;
         if (w.lastTau != 0 && tau > w.lastTau) {
             w.fitP.add(tau, p);
@@ -1030,9 +1026,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
      * 所以 {@code p} 的变化率可以直接换算成窗口在屏幕上的速度。
      */
     private Rect rectFor(int icon, float p, Rect out) {
-        Rect iconR = iconRect(icon);
-        out.set(lerp(full.left, iconR.left, p), lerp(full.top, iconR.top, p),
-                lerp(full.right, iconR.right, p), lerp(full.bottom, iconR.bottom, p));
+        WindowPath.rectAt(full, iconRect(icon), p, out);
         return out;
     }
 

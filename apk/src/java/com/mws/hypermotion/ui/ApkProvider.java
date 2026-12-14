@@ -47,14 +47,15 @@ public final class ApkProvider extends ContentProvider {
     @Override
     public Cursor query(Uri uri, String[] projection, String selection, String[] args,
                         String sortOrder) {
+        String[] cols = projection != null ? projection
+                : new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
         File f;
         try {
             f = resolve(uri);
         } catch (java.io.FileNotFoundException e) {
-            return null;
+            // 有些安装器会先 query 再 openFile；这里给一个空游标比 null 更稳。
+            return new MatrixCursor(cols, 0);
         }
-        String[] cols = projection != null ? projection
-                : new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE};
         MatrixCursor c = new MatrixCursor(cols, 1);
         Object[] row = new Object[cols.length];
         for (int i = 0; i < cols.length; i++) {
