@@ -5,6 +5,7 @@ import android.os.Build;
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
+import com.mws.hypermotion.rt.BuildInfo;
 import com.mws.hypermotion.rt.HLog;
 import com.mws.hypermotion.rt.MotionRuntime;
 import com.mws.hypermotion.rt.Prefs;
@@ -67,7 +68,7 @@ public final class Module extends XposedModule {
                 }
             }
         });
-        HLog.i("模块已装入进程 " + processName
+        HLog.i("模块已装入进程 " + processName + " · v" + BuildInfo.VERSION
                 + "（框架 " + getFrameworkName() + " " + getFrameworkVersion()
                 + "，API " + getApiVersion() + (param.isSystemServer() ? "，system_server" : "")
                 + "）");

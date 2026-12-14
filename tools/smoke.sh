@@ -62,6 +62,8 @@ echo "== 3. 界面文字 =="
 "$ADB" shell ls -l /sdcard/ui.xml || true
 "$ADB" shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' \
   | grep -oE 'text="[^"]*(LSPosed|注入|没找到|运行环境)[^"]*"' | head -8
+echo "--- 版本 chip（应当等于 apk/version.properties）---"
+"$ADB" shell cat /sdcard/ui.xml 2>/dev/null | tr '>' '\n' | grep -oE 'text="v[0-9][^"]*"' | head -3
 
 echo "== 3b. 切到诊断页 =="
 # 从界面树里找「诊断」这一项的真实坐标再点，别赌分辨率（不同 AVD 的导航栏高度不一样）。
@@ -83,6 +85,11 @@ fi
   | grep -oE 'text="[^"]{1,70}"' | head -24
 echo "--- 速度读数 ---"
 "$ADB" shell cat /sdcard/ui2.xml 2>/dev/null | tr '>' '\n' | grep -oE 'text="[0-9.]+×"' | head -3
+# 诊断页的结论文字很长，短行过滤会漏掉，这里单独抓一次。
+# 模拟器没有 root，「读日志失败」是预期结果 —— 要确认的是它说「无法判断」，而不是「没有装入」。
+echo "--- 诊断结论 ---"
+"$ADB" shell cat /sdcard/ui2.xml 2>/dev/null | tr '>' '\n' \
+  | grep -oE 'text="[^"]{0,200}(装入|读不到模块日志|读日志失败|写入点|无法判断)[^"]{0,200}"' | head -6
 echo "== 4. 前台 =="
 "$ADB" shell dumpsys activity activities 2>/dev/null \
   | grep -iE 'topResumedActivity|mResumedActivity' | head -3

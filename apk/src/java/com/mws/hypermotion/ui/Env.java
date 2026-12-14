@@ -78,6 +78,75 @@ final class Env {
         return null;
     }
 
+    /**
+     * 框架本体（LSPosed / Vector）的探测结果。
+     *
+     * <p>为什么不只用 {@link PackageManager}：管理器那只 APK 可能被「隐藏管理器」功能藏起来
+     * （{@code pm hide}），也可能换了包名。那时 {@code getPackageInfo} 照样抛
+     * {@code NameNotFoundException}，界面就会说「没找到 LSPosed」，而框架明明在跑。
+     * 有 root 时改看两处更硬的证据：{@code pm list packages} 的完整列表，以及框架自己的
+     * 工作目录 {@code /data/adb/lspd}。
+     */
+    static final class Framework {
+        /** 管理器包名；空串表示没看到。 */
+        String pkg = "";
+        /** 显示名；空串表示连框架都没看到。 */
+        String label = "";
+        /** {@code /data/adb/lspd} 存在 —— 框架本体装上了（与管理器可见与否无关）。 */
+        boolean lspdDir;
+        /** 结论是不是来自 root（false 表示退回了 PackageManager）。 */
+        boolean viaRoot;
+        /** root 探测失败原因（不影响结论，只用于提示）。 */
+        String note = "";
+
+        boolean present() {
+            return pkg.length() > 0 || lspdDir;
+        }
+
+        String describe() {
+            if (pkg.length() > 0) {
+                return label + "（" + pkg + "）";
+            }
+            if (lspdDir) {
+                return "框架在位（管理器不可见）";
+            }
+            return "没找到";
+        }
+    }
+
+    static Framework framework(Context c) {
+        Framework f = new Framework();
+        RootShell.Result r = RootShell.run(
+                "pm list packages 2>/dev/null | grep -iE 'lsposed|vector'; "
+                        + "ls -d /data/adb/lspd 2>/dev/null", RootShell.SU_PATHS, 8L);
+        if (r.ok()) {
+            f.viaRoot = true;
+            String out = r.output == null ? "" : r.output;
+            for (String raw : out.split("\n")) {
+                String line = raw.trim();
+                if (line.startsWith("package:")) {
+                    String p = line.substring(8).trim();
+                    if (p.length() > 0 && (f.pkg.length() == 0 || p.startsWith("org.lsposed"))) {
+                        f.pkg = p;
+                    }
+                } else if (line.contains("/data/adb/lspd")) {
+                    f.lspdDir = true;
+                }
+            }
+            if (f.pkg.length() > 0) {
+                f.label = f.pkg.contains("vector") ? "Vector" : "LSPosed";
+            }
+            return f;
+        }
+        f.note = r.classification();
+        String p = first(c, LSPOSED);
+        if (p != null) {
+            f.pkg = p;
+            f.label = p.contains("vector") ? "Vector" : "LSPosed";
+        }
+        return f;
+    }
+
     /** 打开一个应用（没有就返回 false）。 */
     static boolean open(Context c, String pkg) {
         try {

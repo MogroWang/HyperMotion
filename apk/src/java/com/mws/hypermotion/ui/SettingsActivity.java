@@ -17,6 +17,7 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import com.mws.hypermotion.rt.BuildInfo;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -68,6 +69,8 @@ public final class SettingsActivity extends Activity {
     private ModuleLog.Snapshot log;
     private boolean logReading;
     private TextView logView;
+    /** 框架探测（root 看包列表 + /data/adb/lspd），和日志一起读。 */
+    private Env.Framework fw;
 
     private TextView updateStatus;
     private TextView updateProgress;
@@ -318,7 +321,8 @@ public final class SettingsActivity extends Activity {
         lsposedRow = envRow("LSPosed / Vector", "打开");
         lsposedRow.action.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                String p = Env.first(SettingsActivity.this, Env.LSPOSED);
+                String p = fw != null && fw.pkg.length() > 0 ? fw.pkg
+                        : Env.first(SettingsActivity.this, Env.LSPOSED);
                 if (p == null || !Env.open(SettingsActivity.this, p)) {
                     toast("没找到模块管理器。先装 LSPosed 或 Vector");
                 }
@@ -542,9 +546,9 @@ public final class SettingsActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         col.addView(m.display("诊断"));
-        TextView sub = m.body("诊断只认日志。注入进程里的远程设置是只读的（edit() 会抛异常），"
-                + "旧版把「装入 / 存活 / 最后一帧」写回去，那条通道从来没成功过 —— 所以模块在跑，"
-                + "页面也显示「未装入」。下面这段是 root 读出来的 logcat（tag HyperMotion）。");
+        TextView sub = m.body("诊断只认日志。注入进程拿到的远程设置是只读的（edit() 会抛异常），"
+                + "旧版把「装入 / 存活 / 最后一帧」写回去 —— 那条通道从来没成功过，所以模块在跑，"
+                + "页面也显示「未装入」。下面是 root 读出的 logcat（tag HyperMotion，整个缓冲区，不截断）。");
         sub.setPadding(0, m.dp(8), 0, m.dp(6));
         col.addView(sub);
 
@@ -578,9 +582,13 @@ public final class SettingsActivity extends Activity {
         col.addView(m.section("怎么读"));
         LinearLayout help = m.card(m.surfaceHigh);
         help.addView(m.gap(m.dp(8)));
-        TextView h = m.body("没有「装入 …」这一行：模块没有被任何进程加载 —— 先在模块管理器里启用，"
+        TextView h = m.body("一条模块输出都没有：模块没有被任何进程加载 —— 先在模块管理器里启用，"
                 + "勾上 com.miui.home / com.android.systemui / system，再点「重启作用域」"
                 + "（system 那部分要重启手机）。\n\n"
+                + "有输出但没有「装入」：logcat 缓冲被别的应用刷过去了。重启作用域后会立刻再读一次，"
+                + "那一次一定在。\n\n"
+                + "写着「进程里是 v…，当前 v…」：进程里还是旧代码（App 升级不会换掉已经在跑的进程），"
+                + "重启作用域即可。\n\n"
                 + "有「装入」但「写入点：…挂上 0 个」：这个固件的事务方法和我们认领的不一样，"
                 + "把这一行发出来。\n\n"
                 + "有「写入点」但桌面滑动手感没变：看「松手」与「Δv」——Δv 很小说明系统曲线本来就带手指速度。");
@@ -604,9 +612,13 @@ public final class SettingsActivity extends Activity {
         new Thread(new Runnable() {
             public void run() {
                 final ModuleLog.Snapshot s = ModuleLog.read();
+                // 框架探测跟着日志一起做：两者都要 root，串行两次 su 比并发更稳
+                // （并发会同时弹两个授权窗，部分管理器只接受一次）。
+                final Env.Framework f = Env.framework(SettingsActivity.this);
                 ui.post(new Runnable() {
                     public void run() {
                         log = s;
+                        fw = f;
                         logReading = false;
                         if (logView != null) {
                             logView.setText(logText());
@@ -624,7 +636,8 @@ public final class SettingsActivity extends Activity {
         }
         StringBuilder b = new StringBuilder(log.summary());
         if (log.ok) {
-            b.append("\n\n最近日志：\n").append(ModuleLog.tail(log, 16));
+            b.append("\n\n最近日志（共 ").append(log.lineCount()).append(" 条）：\n")
+                    .append(ModuleLog.tail(log, 24));
         }
         if (lastRestart != null) {
             b.append("\n\n上次重启：\n").append(lastRestart);
@@ -814,25 +827,7 @@ public final class SettingsActivity extends Activity {
             setEnv(rootRow, false, rootProbe.classification());
         }
         if (lsposedRow != null) {
-            String lsp = Env.first(this, Env.LSPOSED);
-            boolean injected = log != null && log.ok && log.loaded;
-            if (injected) {
-                setEnv(lsposedRow, true, (lsp != null
-                        ? Env.packageLabel(this, lsp) + "（" + lsp + "）" : "管理器包不可见")
-                        + " · 已注入 " + log.process);
-            } else if (log != null && !log.ok) {
-                // 读不到日志 ≠ 没注入：多半是 root 没授权。别把「不知道」说成「没有」。
-                setEnv(lsposedRow, false, (lsp != null
-                        ? Env.packageLabel(this, lsp) + "（" + lsp + "）· " : "")
-                        + "读不到模块日志，无法判断是否已注入（去「诊断」页看原因）");
-            } else if (lsp != null) {
-                // 装了、但日志里没有任何装入记录：模块没被加载，或进程还是旧的。
-                setEnv(lsposedRow, false, Env.packageLabel(this, lsp) + "（" + lsp
-                        + "）· 还没有装入记录，点「重启作用域」后回诊断页刷新");
-            } else {
-                setEnv(lsposedRow, false, "没找到管理器：确认装了 LSPosed / Vector，"
-                        + "并在里面启用 HyperMotion");
-            }
+            refreshFrameworkRow();
         }
         if (installRow != null) {
             boolean install = Env.canInstall(this);
@@ -843,6 +838,57 @@ public final class SettingsActivity extends Activity {
                     + (rootProbe.trail.length() > 0
                     ? "\n" + firstLine(rootProbe.trail) : ""));
         }
+    }
+
+    /**
+     * 「LSPosed / Vector」这一行。
+     *
+     * <p>这一行回答的是两件事，而且顺序很重要：<b>模块进没进进程</b>（看日志与 pid），
+     * 然后才是<b>框架装没装</b>（看 root 侧包列表）。以前把它写成「管理器包在不在」，
+     * 于是管理器一被隐藏（{@code pm hide}），或者包可见性没匹配上，就显示成「没找到 LSPosed」——
+     * 而模块其实正在桌面进程里跑。
+     */
+    private void refreshFrameworkRow() {
+        if (lsposedRow == null) {
+            return;
+        }
+        if (log == null) {
+            setEnv(lsposedRow, false, "正在读取模块日志…");
+            return;
+        }
+        String seen = fw != null && fw.present() ? fw.describe() : "";
+
+        // 1) 日志里有模块输出 = 注入成立。这是唯一的正面证据，先判它。
+        if (log.ok && log.scan.any) {
+            StringBuilder b = new StringBuilder();
+            b.append(log.scan.process.length() > 0 ? "已注入 " + log.scan.process : "已注入");
+            if (log.scan.pid > 0) {
+                b.append("（pid ").append(log.scan.pid)
+                        .append(log.pidAlive ? "，存活" : "，已退出").append("）");
+            }
+            if (!log.sameVersion()) {
+                b.append("\n进程里是 v").append(log.scan.version).append("，当前 v")
+                        .append(BuildInfo.VERSION).append(" —— 重启作用域后才会换上新代码");
+            }
+            setEnv(lsposedRow, true, b.toString());
+            return;
+        }
+        // 2) 日志读不到（多半 root 没授权）：这是「不知道」，不是「没有」。
+        if (!log.ok) {
+            setEnv(lsposedRow, false, (seen.length() > 0 ? seen + " · " : "")
+                    + "读不到模块日志，无法判断是否已注入（" + log.error + "）");
+            return;
+        }
+        // 3) 框架在、但一条模块输出都没有：装了没启用，或者进程还没换。
+        if (fw != null && fw.present()) {
+            setEnv(lsposedRow, false, seen + " · 还没有装入记录"
+                    + (fw.lspdDir ? "（框架目录在位）" : "")
+                    + "，点「重启作用域」再看");
+            return;
+        }
+        // 4) 真的没找到框架。
+        setEnv(lsposedRow, false, "没找到 LSPosed / Vector：确认已安装并在其中启用 HyperMotion"
+                + (fw != null && fw.note.length() > 0 ? "（" + fw.note + "）" : ""));
     }
 
     private void setEnv(EnvRow row, boolean ok, String detail) {
@@ -1171,6 +1217,18 @@ public final class SettingsActivity extends Activity {
                                 readLog();
                             }
                         }, 3_500L);
+                        // miui.home 被系统重新拉起要几秒，第一次读到旧缓冲时再来一次。
+                        ui.postDelayed(new Runnable() {
+                            public void run() {
+                                readLog();
+                            }
+                        }, 9_000L);
+                        // miui.home 被系统重新拉起要几秒，第一次读到旧缓冲时再来一次。
+                        ui.postDelayed(new Runnable() {
+                            public void run() {
+                                readLog();
+                            }
+                        }, 9_000L);
                     }
                 });
             }
@@ -1359,12 +1417,9 @@ public final class SettingsActivity extends Activity {
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
+    /** 构建时写进的版本（{@code rt/BuildInfo}），与注入进程日志里的版本是同一个来源。 */
     private String versionName() {
-        try {
-            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-        } catch (Throwable t) {
-            return "?";
-        }
+        return BuildInfo.VERSION;
     }
 
     private String hyperOs() {

@@ -670,6 +670,41 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
                 grab.left + (pathNow.left - pathStart.left), 1e-3);
         check("进度越大窗口越小", out.width() < grab.width());
 
+        System.out.println("\n18d. 日志解析：模块在不在、在哪个进程、是哪个版本");
+        // 下面是真机上真实出现过的几种行。上一版因为「找『装入 』（带空格）」和 -t 400，
+        // 在模块明明跑着的时候断言「没有任何进程加载模块」—— 这两条现在都锁在这里。
+        final String entry = "12-14 22:10:02.481  2606  2606 I HyperMotion:"
+                + " 模块已装入进程 com.miui.home · v1.0.0-beta.3（框架 LSPosed 1.9.2，API 102）";
+        LogScan.Scan scan1 = LogScan.of(entry);
+        check("入口行：认出来", scan1.any && scan1.loaded);
+        check("入口行：进程名", "com.miui.home".equals(scan1.process), scan1.process);
+        check("入口行：版本", "1.0.0-beta.3".equals(scan1.version), scan1.version);
+        check("入口行：pid", scan1.pid == 2606, String.valueOf(scan1.pid));
+
+        LogScan.Scan scan2 = LogScan.of(
+                "12-14 22:10:03.002  2780  2780 I HyperMotion:"
+                        + " 装入 com.miui.home:recents · v1.0.0-beta.3（HyperOS 3，Android 16，总开关 开）");
+        check("运行时行：进程名带子进程", "com.miui.home:recents".equals(scan2.process), scan2.process);
+        check("运行时行：版本", "1.0.0-beta.3".equals(scan2.version), scan2.version);
+
+        // 旧版（beta.1）那一行的原样：brief 格式、没有版本、只有「存活写不进去」。
+        LogScan.Scan scan3 = LogScan.of("W/HyperMotion( 2606): 22:06:26.851 存活写不进去："
+                + "java.lang.UnsupportedOperationException: Read only implementation");
+        check("旧版行：有输出", scan3.any);
+        check("旧版行：不是装入记录", !scan3.loaded);
+        check("旧版行：认出旧代码指纹", scan3.legacyWrite);
+        check("旧版行：brief 里也能取到 pid", scan3.pid == 2606, String.valueOf(scan3.pid));
+
+        LogScan.Scan scan4 = LogScan.of("12-14 22:10:04.000  900  900 W HyperMotion:"
+                + " 写入点：认出 8 个，挂上 0 个\n"
+                + "12-14 22:10:04.100  900  900 I HyperMotion: system_server 已注入：Android 16");
+        check("写入点行", scan4.writePoints.startsWith("认出 8 个"), scan4.writePoints);
+        check("system_server 那行", scan4.systemServer);
+
+        LogScan.Scan scan5 = LogScan.of("12-14 22:10:05.000  111  111 I ActivityManager: 别的东西");
+        check("别的 tag 不算模块输出", !scan5.any && scan5.lines.isEmpty());
+        check("空输入不炸", !LogScan.of("").any && !LogScan.of(null).any);
+
         System.out.println("\n19. 变形网格：两行模型 → 顶点（GenieMesh）");
         // 不形变时顶点必须落在直线网格上：网格画错一像素，画面上就是整块内容偏移。
         float[] v = new float[(8 + 1) * (2 + 1) * 2];

@@ -96,7 +96,26 @@ echo "[2/5] aapt2 链接"
 
 # ---------------------------------------------------------------- 3. Java
 echo "[3/5] 编译 Java"
+# 版本常量在构建时写进代码，而不是运行时去问 PackageManager。
+#
+# 为什么要这个：注入进程里那份代码是「模块 APK 里那一次的 dex」，App 升级后旧进程里仍然是
+# 旧代码。日志里带上版本，诊断页就能直接说「进程里是 v1.0.0-beta.1，当前 v1.0.0-beta.3」——
+# 不然「装了新版却没变化」只能靠猜。Runtime 里也读不到自己的 PackageInfo（那是宿主进程的包）。
+mkdir -p "$WORK/gen-src/com/mws/hypermotion/rt"
+cat > "$WORK/gen-src/com/mws/hypermotion/rt/BuildInfo.java" <<EOF
+package com.mws.hypermotion.rt;
+
+/** 构建时写入，别手改（见 apk/build.sh）。 */
+public final class BuildInfo {
+    public static final String VERSION = "$VERSION_NAME";
+    public static final int CODE = $VERSION_CODE;
+
+    private BuildInfo() {
+    }
+}
+EOF
 find "$SRC/java" -name '*.java' -print0 > "$WORK/java.list"
+printf '%s\0' "$WORK/gen-src/com/mws/hypermotion/rt/BuildInfo.java" >> "$WORK/java.list"
 # libxposed 的 API 只在编译期需要：运行时由框架提供。
 xargs -0 javac -nowarn --release 8 \
   -cp "$AJAR:$LIBX" \

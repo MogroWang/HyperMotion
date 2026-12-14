@@ -223,7 +223,8 @@ public final class MotionRuntime {
     public static synchronized MotionRuntime setup(Kind kind, SharedPreferences remote) {
         if (instance == null) {
             instance = new MotionRuntime(kind, remote);
-            HLog.i("装入 " + instance.diagBase + "（HyperOS " + instance.hyperOs + "，Android "
+            HLog.i("装入 " + instance.diagBase + " · v" + BuildInfo.VERSION
+                    + "（HyperOS " + instance.hyperOs + "，Android "
                     + Build.VERSION.SDK_INT + "，总开关 "
                     + (instance.prefs.enabled() ? "开" : "关") + "，加法偏移 "
                     + (instance.additiveOn() ? "开" : "关")

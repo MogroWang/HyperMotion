@@ -58,6 +58,8 @@ apk/
       MotionController      把上面串成每帧一条流水线
       GestureProgress       手势 → 进度（绝对映射 + 增量映射 + 松手投影）
       ReleaseVersion        版本号解析与比较（检查更新用）
+      LogScan               模块日志 → 「在哪个进程、哪一版、有没有写入点」（主机可测）
+      LogScan               模块日志 → 「在哪个进程、哪一版、有没有写入点」（主机可测）
     rt/                     运行时：观察、改写、帧驱动、设置
       WritePoints           事务写入点的分类表（含 setCrop，只观察）
       Reentry               三参 setMatrix 转发出来的调用不算第二次
@@ -78,9 +80,11 @@ apk/
       DemoView              演示本体：进度驱动的窗口、24 行变形、脚本与实操
       UpdateChecker         GitHub Release 查询、gh-proxy、下载
       ApkProvider           把下载的 APK 交给系统安装器（自实现的最小 FileProvider）
-      Env / RootShell       环境检测与 su
+      ModuleLog             用 root 读 logcat（不带 -t），交给 core/LogScan 解析
+      ModuleLog             用 root 读 logcat（不带 -t），交给 core/LogScan 解析
+      Env / RootShell       环境检测（root / 框架 / 安装权限）与 su
 tools/
-  HostTest.java             主机断言（165 项）
+  HostTest.java             主机断言（179 项）
   version.py                版本解析、versionCode、发布类型、CHANGELOG 抽取
   verify_motion.py          独立重算文章里的数（46 项）
   fakes/                    假的事务类型（分类表按简单名匹配）
@@ -171,16 +175,23 @@ docs/                       架构对照、HyperOS 3 适配笔记
   否则平台会把它们当成同一个 id 互相替换。
 - **三参 `setMatrix` 自己不落 native。** 它拆成四参 `setMatrix` + `setPosition` 再调一遍，
   两个调用同样会走进 hook。外层 `proceed` 期间靠 `rt/Reentry` 挡住。
-- **诊断三件事分开**（`diag.<pkg>.boot / alive / beat`）：
-  `boot` 是装入时刻，`alive` 由独立线程每 2 s 写一次，`beat` 只在真的跑过一帧时前进。
-  空闲设备上没有 `beat` 是正常的 —— 帧循环只在被 poke 之后 1.2 s 内续帧。
-  **不要**把它们合回一个键。
-- **`diagTick` 必须在 `finally` 里。** 否则每帧都抛的故障会在第一次异常就把诊断带走。
 - **注入侧不能写远程设置。** `getRemotePreferences()` 在注入进程里是**只读**实现，
   `edit()` 会抛 `UnsupportedOperationException`。旧版把「装入 / 存活 / 最后一帧」写回 prefs，
   等于写进一个不存在的通道：模块在跑，设置页也永远显示「未装入」。诊断只走日志
   （`HLog` → logcat），设置页用 `ui/ModuleLog` 执行 `su -c logcat -d -s HyperMotion:V` 读回来。
   **不要**在 `rt/` 里再出现 `sp.edit()`；`Prefs.raw()` 只读。
+- **读日志不要带 `-t N`。** `-t` 截的是**整个缓冲区**的最后 N 行，不是本 tag 的最后 N 行。
+  空闲设备上帧循环只在被 poke 之后 1.2 s 内续帧，几小时里别的应用会把缓冲刷过好几轮，
+  模块装入那几行早就滚出去 —— 界面于是断言「没有任何进程加载模块」。读整个缓冲区
+  （它自身有上限），要截在内存里截。
+- **「日志里没有装入」≠「没注入」。** 判据顺序是：日志里有任意一条本 tag 输出 → 注入成立；
+  再看最后一条输出的 `pid` 是否还活着（`/proc/<pid>/cmdline`）与它是什么进程；
+  都没有才说「没加载」。root 没授权时只能说「无法判断」，**不要**说成「没有」。
+- **App 升级不会换掉已经在跑的进程。** 旧进程里仍是旧版 dex，所以「装了 beta.3 却和 beta.1 一样」
+  是常态而不是 bug。日志与诊断都带版本（`rt/BuildInfo`，构建时由 `apk/build.sh` 生成，
+  **不要**手写同名类，会和生成的那份撞车），不一致就提示「重启作用域」。
+- **框架检测不要只用 PackageManager。** 管理器 APK 可能被「隐藏管理器」藏起来，包名也各家不同；
+  有 root 时看 `pm list packages` 与框架目录 `/data/adb/lspd`，两样都比 `getPackageInfo` 硬。
 - **写入点认领情况写进诊断**：`MotionRuntime.noteWritePoints`，日志里有一行
   「写入点：认出 N 个 … 挂上 M 个」。用户报「没效果」时先看这一行。
 - **root 探测不要用 `canExecute()` 预筛**。每条候选都真的 exec 一次，errno 留在
@@ -231,7 +242,7 @@ docs/                       架构对照、HyperOS 3 适配笔记
 ## 八、测试与构建
 
 ```sh
-./tools/host_test.sh          # Java 165 项 + Python 46 项 + 版本号 6 组
+./tools/host_test.sh          # Java 179 项 + Python 46 项 + 版本号 6 组
 ./apk/build.sh                # 出包（调试签名，指纹会核对）
 ./apk/build.sh --version      # 只打印「版本名 versionCode」，CI 与测试用它核对
 python3 tools/version.py selftest
