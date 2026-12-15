@@ -149,6 +149,9 @@ public final class Sf {
         if (!(viewportW > 1f) || !(viewportH > 1f)) {
             return false;
         }
+        if (!isValid(sc)) {
+            return false;
+        }
         float d = blend >= 0f ? 1f : -1f;
         try {
             mSetStretchEffect.invoke(tx, sc,
@@ -160,8 +163,22 @@ public final class Sf {
                     0f, 0f);                         // right / bottom（未用）
             return true;
         } catch (Throwable t) {
-            HLog.e("setStretchEffect 失败", t);
-            mSetStretchEffect = null;
+            // 单个子图层句柄失效不应该把整个方法永久关掉（旧代码这里把 mSetStretchEffect 置空，
+            // 一次坏图层就让后面所有变形都不再写）。只记一次。
+            if (!stretchErrLogged) {
+                stretchErrLogged = true;
+                HLog.w("setStretchEffect 单次失败（后续失败不再刷日志）：" + t);
+            }
+            return false;
+        }
+    }
+
+    private static boolean stretchErrLogged;
+
+    private static boolean isValid(SurfaceControl sc) {
+        try {
+            return sc.isValid();
+        } catch (Throwable t) {
             return false;
         }
     }
@@ -169,7 +186,7 @@ public final class Sf {
     /** 关掉某个图层的拉伸效果（每段飞行结束后必须显式清除）。 */
     public static boolean clearStretch(SurfaceControl.Transaction tx, SurfaceControl sc) {
         probe();
-        if (mSetStretchEffect == null || tx == null || sc == null) {
+        if (mSetStretchEffect == null || tx == null || sc == null || !isValid(sc)) {
             return false;
         }
         try {

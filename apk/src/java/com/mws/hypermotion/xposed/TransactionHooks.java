@@ -80,6 +80,32 @@ final class TransactionHooks {
                 installed++;
             }
         }
+        // reparent：记录「动画 leash（容器）→ 真实窗口 buffer 子层」的映射，形状必须写到子层，
+        // 写在没有 buffer 的 leash 上不会画出任何东西。不计入写入点数量（写入点仍是那 7 个）。
+        boolean reparentHooked = false;
+        try {
+            Method rep = tx.getMethod("reparent", SurfaceControl.class, SurfaceControl.class);
+            reparentHooked = hooks.hook(rep, "tx.reparent", "Transaction.reparent（父子层映射）",
+                    new Hooks.Body() {
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            Object a = chain.getArg(0);
+                            Object b = chain.getArg(1);
+                            if (a instanceof SurfaceControl) {
+                                watch.onReparent((SurfaceControl) a,
+                                        b instanceof SurfaceControl ? (SurfaceControl) b : null,
+                                        System.nanoTime());
+                            }
+                            return chain.proceed();
+                        }
+                    });
+        } catch (Throwable t) {
+            HLog.v("找不到 Transaction.reparent（" + t.getClass().getSimpleName() + "）");
+        }
+        if (reparentHooked) {
+            HLog.i("父子层映射：reparent 已挂（变形会写到窗口 buffer 子层）");
+        } else {
+            HLog.w("父子层映射：reparent 没挂上 —— 形状只能写到被 hook 的图层");
+        }
         String summary = "认出 " + found.size() + " 个：" + join(found)
                 + "；挂上 " + installed + " 个";
         rt.noteWritePoints(summary);

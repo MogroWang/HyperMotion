@@ -983,6 +983,12 @@ public final class SettingsActivity extends Activity {
         new Thread(new Runnable() {
             public void run() {
                 final SfPatchManager.Status st = SfPatchManager.readStatus();
+                if (st.rootOk && st.moduleInstalled) {
+                    String cur = SfPatchManager.currentShaderSha(getApplicationContext());
+                    if (cur.length() > 0 && !cur.equals(st.shaderSha)) {
+                        st.stale = true;
+                    }
+                }
                 ui.post(new Runnable() {
                     public void run() {
                         sfStatus = st;
@@ -1024,6 +1030,10 @@ public final class SettingsActivity extends Activity {
                     ? "已安装" + (st.moduleVersion.isEmpty() ? "" : " " + st.moduleVersion)
                     : "未安装");
             b.append(" · 原厂备份：").append(st.backup ? "有" : "无");
+            if (st.stale) {
+                b.append("\n注意：补丁里的着色器是旧版，当前窗口变形不会生效。\n"
+                        + "请点「一键安装 / 更新补丁」重新生成并重启手机。");
+            }
             if (st.pending) {
                 b.append("\n上次开机校验未完成：再次开机会自动退回原厂；"
                         + "可先重启一次再重新安装。");

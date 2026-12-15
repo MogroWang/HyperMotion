@@ -255,6 +255,11 @@ public final class LayerWatch {
     private float shapeGlobalCropW;
     private float shapeGlobalCropH;
     private boolean shapeWarned;
+    /** reparent 建立的父子关系：动画 leash（容器，无 buffer）→ 被挂进去的窗口/子层。 */
+    private final Map<Long, List<SurfaceControl>> shapeChildren =
+            new ConcurrentHashMap<Long, List<SurfaceControl>>();
+    private final Map<Long, Long> shapeParentOf = new ConcurrentHashMap<Long, Long>();
+    private int shapeChildWrites;
     private float viewportW;
     private float viewportH;
     private float cornerPx;
@@ -1301,15 +1306,27 @@ public final class LayerWatch {
                     float h = viewportH > 1f ? viewportH : 2400f;
                     float narrow = below ? sh.wBottom : sh.wTop;
                     float radiusRatio = sh.radius / Math.min(w, h);
-                    if (Sf.setGenie(target.tx, target.sc, w, h,
-                            narrow, sh.blend, radiusRatio)) {
-                        genieWrites++;
+                    List<SurfaceControl> drawTargets = shapeTargets(target.sc);
+                    int wrote = 0;
+                    for (SurfaceControl gsc : drawTargets) {
+                        if (Sf.setGenie(target.tx, gsc, w, h,
+                                narrow, sh.blend, radiusRatio)) {
+                            wrote++;
+                        }
+                    }
+                    if (wrote > 0) {
+                        genieWrites += wrote;
+                        if (wrote > 1) {
+                            shapeChildWrites += wrote - 1;
+                        }
                         if (!t.shapeOn) {
                             t.shapeOn = true;
+                            String childName = drawTargets.size() > 1
+                                    ? Sf.layerName(drawTargets.get(1)) : "";
                             HLog.i(String.format(java.util.Locale.US,
-                                    "变形开始 layer=%d[%s] 进度=%.2f 窄宽=%.2f 圆角=%.3f 方向=%s",
-                                    target.id, targetName, p, narrow, radiusRatio,
-                                    below ? "下" : "上"));
+                                    "变形开始 layer=%d[%s] 子层=%d[%s] 进度=%.2f 窄宽=%.2f 圆角=%.3f 方向=%s",
+                                    target.id, targetName, wrote - 1, childName,
+                                    p, narrow, radiusRatio, below ? "下" : "上"));
                         }
                         return;
                     } else {
@@ -1340,11 +1357,133 @@ public final class LayerWatch {
                 || n.contains("com.miui.home");
     }
 
+    /**
+     * 记录 reparent：动画 leash 是 {@code setEffectLayer()} 容器（没有 buffer），
+     * {@code setStretchEffect} 写在 leash 上不会画出来；窗口的真实 buffer 层是被 reparent 进去
+     * 的「子层」。LayerSnapshotBuilder 的 eStretchChanged 也不在 AFFECTS_CHILDREN 里，父层的
+     * 效果不会动态传下去。所以必须把形状同时写到子层（BFS 最多 4 层，16 个目标）。
+     */
+    public void onReparent(SurfaceControl child, SurfaceControl newParent, long real) {
+        if (child == null) {
+            return;
+        }
+        long cid = Sf.layerId(child);
+        if (cid == 0L) {
+            return;
+        }
+        Long old = shapeParentOf.remove(cid);
+        if (old != null) {
+            List<SurfaceControl> oldList = shapeChildren.get(old);
+            if (oldList != null) {
+                synchronized (oldList) {
+                    for (int i = oldList.size() - 1; i >= 0; i--) {
+                        if (Sf.layerId(oldList.get(i)) == cid) {
+                            oldList.remove(i);
+                        }
+                    }
+                }
+            }
+        }
+        if (newParent == null) {
+            return;
+        }
+        long pid = Sf.layerId(newParent);
+        if (pid == 0L || pid == cid) {
+            return;
+        }
+        if (shapeChildren.size() > 256 || shapeParentOf.size() > 512) {
+            shapeChildren.clear();
+            shapeParentOf.clear();
+        }
+        shapeParentOf.put(cid, pid);
+        List<SurfaceControl> list = shapeChildren.get(pid);
+        if (list == null) {
+            List<SurfaceControl> fresh = new ArrayList<SurfaceControl>(2);
+            List<SurfaceControl> prev = shapeChildren.putIfAbsent(pid, fresh);
+            list = prev != null ? prev : fresh;
+        }
+        boolean exists = false;
+        synchronized (list) {
+            for (SurfaceControl s : list) {
+                if (Sf.layerId(s) == cid) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                list.add(child);
+            }
+        }
+        if (!exists) {
+            HLog.v("父子层 " + pid + "[" + Sf.layerName(newParent) + "] ← "
+                    + cid + "[" + Sf.layerName(child) + "]");
+        }
+    }
+
+    /** 形状要写的 SurfaceControl 列表：先自己，再所有非系统/壁纸子层（含 buffer 的那层）。 */
+    private List<SurfaceControl> shapeTargets(SurfaceControl root) {
+        List<SurfaceControl> out = new ArrayList<SurfaceControl>(3);
+        if (root == null) {
+            return out;
+        }
+        out.add(root);
+        addShapeChildren(Sf.layerId(root), out, 0);
+        return out;
+    }
+
+    private void addShapeChildren(long id, List<SurfaceControl> out, int depth) {
+        if (depth >= 4 || out.size() >= 16) {
+            return;
+        }
+        List<SurfaceControl> list = shapeChildren.get(id);
+        if (list == null) {
+            return;
+        }
+        List<SurfaceControl> copy;
+        synchronized (list) {
+            copy = new ArrayList<SurfaceControl>(list);
+        }
+        for (SurfaceControl c : copy) {
+            if (out.size() >= 16) {
+                break;
+            }
+            if (c == null) {
+                continue;
+            }
+            long cid = Sf.layerId(c);
+            if (cid == 0L) {
+                continue;
+            }
+            boolean dup = false;
+            for (SurfaceControl e : out) {
+                if (Sf.layerId(e) == cid) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (dup) {
+                continue;
+            }
+            if (isChromeLayer(Sf.layerName(c))) {
+                continue;
+            }
+            out.add(c);
+            addShapeChildren(cid, out, depth + 1);
+        }
+    }
+
     private void clearShape(Target target, Track t) {
-        if (Sf.clearStretch(target.tx, target.sc)) {
+        List<SurfaceControl> scs = shapeTargets(target.sc);
+        int n = 0;
+        for (SurfaceControl sc : scs) {
+            if (Sf.clearStretch(target.tx, sc)) {
+                n++;
+            }
+        }
+        if (n > 0) {
             shapeClears++;
             t.shapeOn = false;
-            HLog.i("变形清除 layer=" + target.id);
+            HLog.i("变形清除 layer=" + target.id + " 层数=" + n);
         }
     }
 
@@ -1390,12 +1529,13 @@ public final class LayerWatch {
                         + "｜接管 %d｜修正 %d｜Δv %.0f｜图层 %d"
                         + "｜分项 矩阵 %d 位置 %d 缩放 %d 透明 %d｜变形 %d"
                         + String.format(java.util.Locale.US,
-                        "｜形状 调%d 空%d 无%d 关%d 域%d 动%d 败%d maxp=%.2f(id=%d s=%.2f crop=%.0fx%.0f%s) "
+                        "｜形状 调%d 空%d 无%d 关%d 域%d 动%d 败%d 子写%d 子层%d maxp=%.2f(id=%d s=%.2f crop=%.0fx%.0f%s) "
                         + "minRel=%.2f(id=%d crop=%.0fx%.0f max=%.0fx%.0f) "
                         + "cropN 空%d 零%d 正%d %.0f..%.0fx%.0f..%.0f "
                         + "s=%.2f..%.2f a=%.2f..%.2f vp=%.0fx%.0f g=%d p=%d",
                         shapeCalls, shapeTxNull, shapeNoTrack, shapeOff, shapeInRange,
-                        shapeActive, shapeFail, shapeMaxP, shapeMaxId, shapeMaxScale,
+                        shapeActive, shapeFail, shapeChildWrites, shapeChildren.size(),
+                        shapeMaxP, shapeMaxId, shapeMaxScale,
                         shapeMaxCropW, shapeMaxCropH, shapeMaxHasCrop ? "C" : "-",
                         shapeMinRel, shapeMinId, shapeMinCropW, shapeMinCropH,
                         shapeMinMaxW, shapeMinMaxH,

@@ -1,5 +1,33 @@
 # 更新日志
 
+## 1.0.2-beta.3
+
+### 修复（形状写到真正有 buffer 的子层；补丁旧版检测）
+
+- **为什么 beta.2 仍可能看不到变形**：`setStretchEffect` 之前写在 WM 的动画 lease / 容器层上。
+  对照 AOSP Android 16：`SurfaceAnimator.createAnimationLeash` 创建的 leash 是
+  `setEffectLayer()` 容器（没有 buffer）；`SkiaRenderEngine::createRuntimeEffectShader` 只在
+  「有 graphicBuffer 的图层」上创建拉伸着色器。而且 `LayerSnapshotBuilder` 里
+  `eStretchChanged` 不在 `AFFECTS_CHILDREN` 里，父层的拉伸效果不会动态传给子层快照。
+  - `TransactionHooks` 新增挂 `Transaction.reparent(SurfaceControl, SurfaceControl)`，记录
+    「父层 → 子层」关系（`LayerWatch.onReparent`，最多 4 层/16 个目标，跳过系统栏/壁纸/桌面）。
+  - `LayerWatch.applyShape` / `clearShape` 改为对 `shapeTargets(sc)` 的**每一层**写
+    `setStretchEffect`（leash + 被 reparent 进去的窗口 buffer 子层），同一个事务；
+    `变形开始` 日志带上 `子层=N[图层名]`，活动行形状诊断新增 `子写N 子层N`。
+  - `Sf.setGenie` / `clearStretch` 先查 `SurfaceControl.isValid()`；单次反射调用失败不再把
+    方法永久置空（之前一个失效句柄会让整个进程再也不能写变形）。
+- **补丁里的着色器是否旧版现在能直接看出来**：安装模块时写 `shader.sha256`（当前内置着色器的
+  SHA-256）。设置页刷新状态时比对，若模块里没有标记或哈希不一致（例如只升级了 APK 但没点
+  「一键安装 / 更新补丁」，或者装的是 beta.2 之前的补丁），状态区直接提示
+  「补丁里的着色器是旧版，当前窗口变形不会生效：请点一键安装 / 更新补丁后重启」。
+- 版本 `1.0.2-beta.3`（versionCode 10023）。
+
+### 升级步骤（必须两步都做）
+
+1. 覆盖安装 `v1.0.2-beta.3`。
+2. 设置页「变形着色器」→ 点「一键安装 / 更新补丁」→ 重启手机。
+   重启后在设置页确认状态为「补丁在位」且**没有**旧版着色器提示。
+
 ## 1.0.2-beta.2
 
 ### 修复（这是「变形帧在涨但画面完全没变」的根因）

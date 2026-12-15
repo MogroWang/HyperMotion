@@ -73,6 +73,9 @@ final class SfPatchManager {
         boolean backup;
         String moduleVersion = "";
         String logTail = "";
+        /** 模块里记录的着色器 SHA 与当前 APK 内置着色器不一致：补丁是旧版，需要重新安装。 */
+        boolean stale;
+        String shaderSha = "";
     }
 
     /** 一个目标的安装结果。 */
@@ -118,6 +121,7 @@ final class SfPatchManager {
                 + "[ -f '" + DISABLE + "' ] && echo HM_DISABLE=1 || echo HM_DISABLE=0; "
                 + "[ -f '" + PENDING + "' ] && echo HM_PENDING=1 || echo HM_PENDING=0; "
                 + "[ -f '" + META + "' ] && echo HM_BACKUP=1 || echo HM_BACKUP=0; "
+                + "echo HM_SHADER=$(cat '" + MODULE + "/shader.sha256' 2>/dev/null); "
                 + "echo HM_LOG_BEGIN; tail -n 4 '" + LOG + "' 2>/dev/null; echo HM_LOG_END";
         RootShell.Result r = RootShell.run(cmd, RootShell.SU_PATHS, 20L);
         if (!r.ok()) {
@@ -140,6 +144,8 @@ final class SfPatchManager {
                 st.pending = "1".equals(line.substring(11).trim());
             } else if (line.startsWith("HM_BACKUP=")) {
                 st.backup = "1".equals(line.substring(10).trim());
+            } else if (line.startsWith("HM_SHADER=")) {
+                st.shaderSha = line.substring(10).trim();
             } else if (line.startsWith("HM_LOG_BEGIN")) {
                 inLog = true;
             } else if (line.startsWith("HM_LOG_END")) {
@@ -160,6 +166,17 @@ final class SfPatchManager {
     private static String prop(String key) {
         RootShell.Result r = RootShell.run("getprop " + key, RootShell.SU_PATHS, 8L);
         return r.ok() ? r.output.trim() : "";
+    }
+
+    /** 当前 APK 内置着色器（去注释/折叠空白后）的 SHA-256；补丁标记与它比对判断是否旧版。 */
+    static String currentShaderSha(Context ctx) {
+        try {
+            String sksl = assetText(ctx, "sf_genie.sksl");
+            return ShaderPatch.sha256(ShaderPatch.minify(sksl)
+                    .getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            return "";
+        }
     }
 
     /**
@@ -463,6 +480,11 @@ final class SfPatchManager {
             writeFileOrThrow(MOUNT_LIST, mountList.toString().getBytes(StandardCharsets.UTF_8), "644");
             for (int i = 0; i < SCRIPTS.length; i++) {
                 writeFileOrThrow(MODULE + "/" + SCRIPTS[i], scriptBytes[i], "755");
+            }
+            String shaderSha = currentShaderSha(ctx);
+            if (shaderSha.length() > 0) {
+                writeFileOrThrow(MODULE + "/shader.sha256",
+                        (shaderSha + "\n").getBytes(StandardCharsets.UTF_8), "644");
             }
             runOrThrow("chcon -R u:object_r:ksu_file:s0 '" + MODULE + "' 2>/dev/null || true",
                     "设置模块 SELinux 上下文");
