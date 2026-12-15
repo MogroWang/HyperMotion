@@ -100,6 +100,7 @@ public final class MotionRuntime {
     private float transitionScale = 1f;
     private boolean animScalesNormal = true;
     private boolean animScalesLogged;
+    private long lastScaleRead;
 
     private MotionRuntime(Kind kind, SharedPreferences remote) {
         this.kind = kind;
@@ -115,7 +116,7 @@ public final class MotionRuntime {
 
         boolean on = prefs.enabled();
         this.lastEnabled = on;
-        refreshAnimationScales();
+        refreshAnimationScales(true);
         this.layerWatch.setPrefs(prefs);
         this.layerWatch.setSpec(spec);
         this.layerWatch.setViewport(viewportW, viewportH, cornerPx);
@@ -408,7 +409,7 @@ public final class MotionRuntime {
     private void applyPrefs() {
         boolean on = prefs.enabled();
         lastEnabled = on;
-        refreshAnimationScales();
+        refreshAnimationScales(false);
         layerWatch.setAdditive(on && prefs.additive());
         layerWatch.setTakeover(on && prefs.takeover() && animScalesNormal);
         layerWatch.setGenie(on && prefs.genie() && patchedCompositor);
@@ -422,7 +423,14 @@ public final class MotionRuntime {
      * 结束时刻与接管弹簧不再一致：接管先结束会被系统曲线拉回去，系统先结束会把接管截断。
      * 所以只要偏离 1×，就只保留加法偏移、停用接管。
      */
-    private void refreshAnimationScales() {
+    private void refreshAnimationScales(boolean force) {
+        long now = System.nanoTime();
+        // applyPrefs 每两秒来一次；读 Settings.Global 走 ContentResolver，节流到 5 秒一次，
+        // 免得动画期间在 system_server 主线程上反复查询。
+        if (!force && now - lastScaleRead < 5_000_000_000L) {
+            return;
+        }
+        lastScaleRead = now;
         // system_server 启动早期 SettingsProvider 还没就绪：这时读 ContentResolver 可能阻塞
         // 主线程，所以只认 boot_completed 之后的读数；之前按 1× 处理（保持原行为，不做改写）。
         if (!"1".equals(readProp("sys.boot_completed", "0"))) {

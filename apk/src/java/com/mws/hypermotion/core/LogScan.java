@@ -48,7 +48,11 @@ public final class LogScan {
         public int liveGeom;
         public int liveCrop;
         public int liveReleases;
+        public int liveInferred;
         public int liveTakeovers;
+        public int liveCorrections;
+        /** 「推断松手（写入停顿）」日志的行数（没有实时活动行时兜底）。 */
+        public int inferred;
         /** 最后一条「松手 …」（不管有没有目标）。 */
         public String lastRelease = "";
         /** 「system_server 已注入」。 */
@@ -201,14 +205,28 @@ public final class LogScan {
             if (body.startsWith("活动 写入 ")) {
                 s.activity = body;
                 int[] n = numbersOf(body);
-                if (n.length >= 6) {
-                    // 活动 写入 N（geom G / crop C）｜松手 R（无目标 S）｜接管 K｜修正 …
+                if (n.length >= 7) {
+                    // 活动 写入 N（geom G / crop C）｜松手 R（无目标 S / 推断 I）｜接管 K｜修正 X｜…
                     s.liveWrites = n[0];
                     s.liveGeom = n[1];
                     s.liveCrop = n[2];
                     s.liveReleases = n[3];
-                    s.liveTakeovers = n[5];
+                    if (body.contains("推断")) {
+                        // beta.8 起的新格式：松手括号里第三个数是写入侧推断的次数。
+                        s.liveInferred = n[5];
+                        s.liveTakeovers = n[6];
+                        s.liveCorrections = n.length > 7 ? n[7] : 0;
+                    } else {
+                        // 兼容旧格式日志：括号里只有无目标数，接管/修正在后两位。
+                        s.liveInferred = 0;
+                        s.liveTakeovers = n[5];
+                        s.liveCorrections = n[6];
+                    }
                 }
+            }
+            if (body.startsWith("推断松手")) {
+                s.inferred++;
+                s.lastRelease = body;
             }
             if (body.startsWith("松手")) {
                 s.lastRelease = body;
@@ -313,7 +331,7 @@ public final class LogScan {
     /** 行内的所有整数，按出现顺序。用于解析「活动 写入 12（geom 0 / crop 0）…」。 */
     private static int[] numbersOf(String body) {
         int count = 0;
-        int[] buf = new int[12];
+        int[] buf = new int[16];
         int i = 0;
         while (i < body.length() && count < buf.length) {
             if (body.charAt(i) >= '0' && body.charAt(i) <= '9') {

@@ -186,12 +186,15 @@ final class ModuleLog {
                         .append("（geom ").append(scan.liveGeom)
                         .append(" / crop ").append(scan.liveCrop).append("）")
                         .append("｜松手 ").append(scan.liveReleases)
-                        .append("｜接管 ").append(scan.liveTakeovers);
+                        .append("（推断 ").append(scan.liveInferred).append("）")
+                        .append("｜接管 ").append(scan.liveTakeovers)
+                        .append("｜修正 ").append(scan.liveCorrections);
                 if (scan.liveWrites == 0) {
                     b.append("\n还没看到任何图层写入 —— 做一次上滑再看");
                 }
             } else {
                 b.append("松手 ").append(scan.releases).append(" 次")
+                        .append(" · 推断松手 ").append(scan.inferred).append(" 次")
                         .append(scan.takeoverSeen ? " · 接管跑过" : " · 还没见到接管");
                 b.append("\n（还没有活动记录：做一次上滑，最多一秒就会有一行）");
             }

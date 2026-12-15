@@ -733,13 +733,24 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
 
         System.out.println("\n18g. 实时活动行：诊断页靠它显示「到底动没动」");
         String act = "12-15 00:26:01.010 27230 27230 I HyperMotion:"
-                + " 活动 写入 128（geom 0 / crop 0）｜松手 3（无目标 1）｜接管 1｜修正 2｜Δv 120｜图层 4";
+                + " 活动 写入 128（geom 0 / crop 0）｜松手 3（无目标 1 / 推断 2）｜接管 4｜修正 5"
+                + "｜Δv 120｜图层 4｜分项 矩阵 1 位置 2 缩放 3 透明 4";
         LogScan.Scan a2 = LogScan.of(act);
         check("活动行：写入", a2.liveWrites == 128, String.valueOf(a2.liveWrites));
         check("活动行：geom / crop", a2.liveGeom == 0 && a2.liveCrop == 0);
         check("活动行：松手", a2.liveReleases == 3, String.valueOf(a2.liveReleases));
-        check("活动行：接管", a2.liveTakeovers == 1, String.valueOf(a2.liveTakeovers));
+        check("活动行：推断松手", a2.liveInferred == 2, String.valueOf(a2.liveInferred));
+        check("活动行：接管", a2.liveTakeovers == 4, String.valueOf(a2.liveTakeovers));
+        check("活动行：修正", a2.liveCorrections == 5, String.valueOf(a2.liveCorrections));
         check("活动行：原文保留", a2.activity.startsWith("活动 写入 128"));
+
+        // 旧格式（beta.8 之前）没有「推断」这一项，解析要退回原来的下标，别把接管读成修正。
+        LogScan.Scan aOld = LogScan.of("12-15 00:26:01.010 27230 27230 I HyperMotion:"
+                + " 活动 写入 10（geom 1 / crop 2）｜松手 4（无目标 1）｜接管 2｜修正 3"
+                + "｜Δv 50｜图层 2");
+        check("旧格式活动行：松手 / 推断默认 0 / 接管 / 修正",
+                aOld.liveReleases == 4 && aOld.liveInferred == 0
+                        && aOld.liveTakeovers == 2 && aOld.liveCorrections == 3);
 
         // 真机上的原样：HLog 在正文最前面又写了一遍 "HH:mm:ss.SSS"，带着它 startsWith 永远不成立。
         LogScan.Scan a6 = LogScan.of("12-15 00:57:10.443  2573  4451 I HyperMotion:"
@@ -749,6 +760,14 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         check("裁剪次数", a6.liveCrop == 535, String.valueOf(a6.liveCrop));
         check("尾部的分项不干扰前六个数",
                 a6.liveReleases == 0 && a6.liveTakeovers == 0);
+
+        // 写入侧推断出来的松手单独记行，也要能数出来（没有活动行时兜底显示）。
+        LogScan.Scan aInf = LogScan.of("12-15 00:57:10.500  2573  4451 I HyperMotion:"
+                + " 推断松手（写入停顿）：layer=7 crop 边缘 v=(120, -80) px/s");
+        check("推断松手日志计数", aInf.inferred == 1 && aInf.releases == 0,
+                "inferred=" + aInf.inferred + " releases=" + aInf.releases);
+        check("推断松手行进入 lastRelease",
+                aInf.lastRelease.startsWith("推断松手"));
 
         // 真机上的原样：HLog 在正文最前面又写了一遍 "HH:mm:ss.SSS"，带着它 startsWith 永远不成立。
         LogScan.Scan a3 = LogScan.of("12-15 00:26:02.000 27230 27230 I HyperMotion:"

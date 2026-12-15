@@ -86,7 +86,7 @@ apk/
       ModuleLog             用 root 读 logcat（不带 -t），交给 core/LogScan 解析
       Env / RootShell       环境检测（root / 框架 / 安装权限）与 su
 tools/
-  HostTest.java             主机断言（222 项）
+  HostTest.java             主机断言（227 项）
   version.py                版本解析、versionCode、发布类型、CHANGELOG 抽取
   verify_motion.py          独立重算文章里的数（46 项）
   fakes/                    假的事务类型（分类表按简单名匹配）
@@ -314,7 +314,7 @@ SystemUI 不再注入：那里只收得到触摸、不挂任何写入点，各�
 ## 八、测试与构建
 
 ```sh
-./tools/host_test.sh          # Java 222 项 + Python 46 项 + 版本号 6 组 + 作用域检查
+./tools/host_test.sh          # Java 227 项 + Python 46 项 + 版本号 6 组 + 作用域检查
 ./apk/build.sh                # 出包（调试签名，指纹会核对）
 ./apk/build.sh --version      # 只打印「版本名 versionCode」，CI 与测试用它核对
 python3 tools/version.py selftest

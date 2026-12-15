@@ -392,15 +392,16 @@ final class TransactionHooks {
     }
 
     /**
-     * 写完之后：还有活儿就把帧驱动叫起来；没有帧驱动的进程改为在这里推进一帧。
+     * 写完之后：每次写入都要把帧驱动推起来，没有帧驱动的进程改为在这里推进一帧。
      *
-     * <p>只在「有偏移 / 有接管 / 等新曲线」时才 poke —— 否则 system_server 里任何一次图层写入
-     * 都会让帧回调一直空转。
+     * <p>以前只在 {@code watch.busy()} 时 poke —— 但 system_server 里没有触摸 hook，
+     * 而 {@code busy()} 要等接管 / 偏移 / 待起跳先开始；写入侧的松手推断又必须在「最后一次写入
+     * 之后停顿 80 ms」才能跑。结果就是写入涨到几千次，帧回调一次都没来，推断永远不发生，
+     * 诊断里「松手 0、接管 0、修正 0」。写入本身就是活动：由它来推进驱动窗口（空闲时
+     * 1.2 s 后自动停），推断才能等到停顿的那一帧。
      */
     private static void afterWrite(MotionRuntime rt, LayerWatch watch, long real) {
-        if (watch.busy()) {
-            rt.poke();
-        }
+        rt.poke();
         rt.tick(real);
     }
 }

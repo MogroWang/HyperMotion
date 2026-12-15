@@ -172,6 +172,7 @@ public final class LayerWatch {
     private int burstWrites;
     private boolean burstClosed;
     private int cropWrites;
+    private int inferred;
     private long lastGeometryReal;
     private int releases;
     private int skips;
@@ -323,6 +324,7 @@ public final class LayerWatch {
         double vy = clamp(vt * gain, -cap, cap);
         offset.begin(real, best.id, vx, vy, 0, 0, 0, response);
         offset.tag("crop");
+        inferred++;
         corrections++;
         HLog.i(String.format("推断松手（写入停顿）：layer=%d crop 边缘 v=(%.0f, %.0f) px/s",
                 best.id, vl, vt));
@@ -1006,15 +1008,6 @@ public final class LayerWatch {
             burstWrites = 0;
             burstClosed = false;
         }
-        // 写入停顿 = 系统曲线接手。在这里推断「松手」，因为触摸 hook 在别的进程里。
-        if (!burstClosed && burstWrites >= 6 && real - lastAnyWriteReal > 80_000_000L) {
-            burstClosed = true;
-            inferRelease(real, tau);
-        }
-        if (burstClosed && real - lastAnyWriteReal > 400_000_000L) {
-            burstWrites = 0;
-            burstClosed = false;
-        }
         recycleStale(real);
         for (Track t : tracks.values()) {
             t.writesInFrame = 0;
@@ -1024,11 +1017,12 @@ public final class LayerWatch {
     /** 诊断用的一行摘要。 */
     /** 一行活动摘要：只在真的有写入时由帧循环打出来，诊断页据此判断「到底有没有动」。 */
     public String activityLine() {
-        return String.format("活动 写入 %d（geom %d / crop %d）｜松手 %d（无目标 %d）"
+        return String.format("活动 写入 %d（geom %d / crop %d）｜松手 %d（无目标 %d / 推断 %d）"
                         + "｜接管 %d｜修正 %d｜Δv %.0f｜图层 %d"
                         + "｜分项 矩阵 %d 位置 %d 缩放 %d 透明 %d",
-                writes, geometryWrites, cropWrites, releases, skips, takeovers, corrections,
-                lastDeltaV, tracks.size(), matrixWrites, positionWrites, scaleWrites, alphaWrites);
+                writes, geometryWrites, cropWrites, releases, skips, inferred, takeovers,
+                corrections, lastDeltaV, tracks.size(), matrixWrites, positionWrites,
+                scaleWrites, alphaWrites);
     }
 
     public String describe() {

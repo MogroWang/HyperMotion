@@ -191,8 +191,8 @@ jobs:
             echo "**安装**：下载 \`HyperMotion.apk\` 直接覆盖安装（签名固定，无需卸载）。"
             echo "需要 HyperOS 3（Android 16）+ root（KernelSU / Magisk）+ LSPosed 或 Vector（libxposed API 102）。"
             echo
-            echo "装好后在模块管理器里启用并勾选作用域：\`com.miui.home\`、\`com.android.systemui\`、\`system\`，"
-            echo "然后在 App 里点「重启作用域」。"
+            echo "装好后在模块管理器里启用并勾选作用域：\`com.miui.home\`、\`system\`（1.0.0-beta.8 起 SystemUI 已移出作用域，升级请在管理器里取消 \`com.android.systemui\`），"
+            echo "然后在 App 里点「重启作用域」；\`system\` 那部分（窗口过渡）要重启手机才生效。"
           } > release-notes.md
 
       - name: 清掉同名的旧 Release
