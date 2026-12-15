@@ -1,5 +1,23 @@
 # 更新日志
 
+## 1.0.1-beta.8
+
+### 修复
+
+- **beta.7 日志给出真因线索：`maxp=0.00` 对全部 2725 次调用成立** —— 形状进度在所有写入上都
+  算成了 0，因此「域/动/败」全 0。最可能是 `system_server` 在开机早期从
+  `Resources.getSystem().getDisplayMetrics()` 拿到的显示尺寸是 0（或早期默认值），被固定成
+  `viewportW/H` 后 `ShapeCurve.shrinkProgress` 第一行就返回 0；另一个可能是裁剪坐标单位与
+  viewport 不一致。
+  - `MotionRuntime` 改为运行中刷新显示尺寸：`tau()` 每 2 s 最多读一次 DisplayMetrics，尺寸
+    变化就 `layerWatch.setViewport(...)`；构造时尺寸非法（≤1）打日志并先退到 1080×2400，
+    之后自动纠正。
+  - `LayerWatch` 记录每个图层的历史最大裁剪 `maxCropW/H`，进度再算一份「相对自身最大裁剪」
+    的 `pRel`（关闭过渡从全屏收缩时有效），与 viewport 进度取大者；viewport 仍为 0 时用
+    见过的全局最大裁剪宽高兜底，不再直接判 0。
+  - 活动行形状诊断增加 `minRel / id / crop / max / s` 与 `vp=…x…`，下次日志可直接看出
+    viewport 是否修好、裁剪到底有没有在缩、缩到多少。
+
 ## 1.0.1-beta.7
 
 ### 修复 / 诊断

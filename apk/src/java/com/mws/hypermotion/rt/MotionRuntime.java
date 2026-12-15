@@ -64,9 +64,11 @@ public final class MotionRuntime {
     private final MotionClock clock;
     private final MotionSpec spec = new MotionSpec();
     private final boolean patchedCompositor;
-    private final float viewportW;
-    private final float viewportH;
-    private final float cornerPx;
+    /** system_server 里 Resources.getSystem() 的显示尺寸可能是 0 或早期默认值，运行中会刷新。 */
+    private float viewportW;
+    private float viewportH;
+    private float cornerPx;
+    private long lastViewportRead;
     /**
      * 诊断键的前缀。主进程用包名，子进程用进程名（{@code com.miui.home:recents}）——
      * 否则两个进程会往同一组键里写，界面上「装入 / 存活」会在两者之间来回跳。
@@ -110,9 +112,16 @@ public final class MotionRuntime {
         this.clock = new MotionClock(8_333_333L, 250_000_000L);
         this.patchedCompositor = "1".equals(readProp(PROP_SF_PATCHED, "0"));
         DisplayMetrics dm = displayMetrics();
-        this.viewportW = dm != null ? dm.widthPixels : 1080f;
-        this.viewportH = dm != null ? dm.heightPixels : 2400f;
-        this.cornerPx = dm != null ? dm.density * 18f : 48f;
+        boolean dmOk = dm != null && dm.widthPixels > 1 && dm.heightPixels > 1;
+        this.viewportW = dmOk ? dm.widthPixels : 1080f;
+        this.viewportH = dmOk ? dm.heightPixels : 2400f;
+        this.cornerPx = dmOk ? dm.density * 18f : 48f;
+        if (!dmOk) {
+            HLog.w("显示尺寸还没就绪（DisplayMetrics="
+                    + (dm == null ? "null" : dm.widthPixels + "x" + dm.heightPixels)
+                    + "），先用 " + (int) viewportW + "x" + (int) viewportH
+                    + "，运行中会重新读取");
+        }
 
         boolean on = prefs.enabled();
         this.lastEnabled = on;
@@ -306,7 +315,39 @@ public final class MotionRuntime {
 
     /** 当前运动时钟 τ，纳秒。所有弹簧都用它求值。 */
     public long tau() {
+        maybeRefreshViewport();
         return clock.timeNanos();
+    }
+
+    /**
+     * 重新读显示尺寸（每 2 s 最多一次）。system_server 在开机早期拿到的 DisplayMetrics 可能
+     * 是 0x0，固定下来后窗口进度永远算成 0（beta.7 真机日志里 maxp=0.00、vp 不可见）。
+     */
+    private void maybeRefreshViewport() {
+        long now = System.nanoTime();
+        if (now - lastViewportRead < 2_000_000_000L) {
+            return;
+        }
+        lastViewportRead = now;
+        DisplayMetrics dm = displayMetrics();
+        if (dm == null) {
+            return;
+        }
+        int w = dm.widthPixels;
+        int h = dm.heightPixels;
+        if (w <= 1 || h <= 1) {
+            return;
+        }
+        if (w != (int) viewportW || h != (int) viewportH) {
+            viewportW = w;
+            viewportH = h;
+            cornerPx = dm.density * 18f;
+            LayerWatch lw = layerWatch;
+            if (lw != null) {
+                lw.setViewport(viewportW, viewportH, cornerPx);
+            }
+            HLog.i("显示尺寸刷新为 " + w + "x" + h);
+        }
     }
 
     public boolean isHyperOs() {

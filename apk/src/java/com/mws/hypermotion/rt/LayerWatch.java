@@ -84,6 +84,9 @@ public final class LayerWatch {
         boolean hasCrop;
         float cropWidth0 = -1f;
         float cropTop0 = -1f;
+        /** 历史最大裁剪宽高：用于在 viewport 尺寸不对/为 0 时按相对收缩估进度。 */
+        float maxCropW;
+        float maxCropH;
         float cropL;
         float cropT;
         float cropR;
@@ -229,6 +232,15 @@ public final class LayerWatch {
     private float shapeMaxCropW;
     private float shapeMaxCropH;
     private boolean shapeMaxHasCrop;
+    private float shapeMinRel = 1f;
+    private long shapeMinId;
+    private float shapeMinCropW;
+    private float shapeMinCropH;
+    private float shapeMinMaxW;
+    private float shapeMinMaxH;
+    private float shapeMinScale = 1f;
+    private float shapeGlobalCropW;
+    private float shapeGlobalCropH;
     private boolean shapeWarned;
     private float viewportW;
     private float viewportH;
@@ -342,6 +354,14 @@ public final class LayerWatch {
         if (t.cropWidth0 < 0) {
             t.cropWidth0 = crop.width();
             t.cropTop0 = crop.top;
+        }
+        int cropW = crop.right - crop.left;
+        int cropH = crop.bottom - crop.top;
+        if (cropW > t.maxCropW) {
+            t.maxCropW = cropW;
+        }
+        if (cropH > t.maxCropH) {
+            t.maxCropH = cropH;
         }
         t.lastWriteReal = real;
         t.writesInFrame++;
@@ -1141,8 +1161,40 @@ public final class LayerWatch {
             shapeNoTrack++;
             return;
         }
-        float p = ShapeCurve.shrinkProgress(t.scale, t.hasCrop,
-                t.cropR - t.cropL, t.cropB - t.cropT, viewportW, viewportH);
+        float cropW = t.cropR - t.cropL;
+        float cropH = t.cropB - t.cropT;
+        if (cropW > shapeGlobalCropW) {
+            shapeGlobalCropW = cropW;
+        }
+        if (cropH > shapeGlobalCropH) {
+            shapeGlobalCropH = cropH;
+        }
+        // viewport 在 system_server 早期可能是 0：用见过的最大裁剪尺寸兜底，至少让进度能算。
+        float vpW = viewportW > 1f ? viewportW : shapeGlobalCropW;
+        float vpH = viewportH > 1f ? viewportH : shapeGlobalCropH;
+        float p = ShapeCurve.shrinkProgress(t.scale, t.hasCrop, cropW, cropH, vpW, vpH);
+        // 兜底：按这个图层历史最大裁剪来归一化。关闭过渡从全屏开始缩，viewport 取错/为 0
+        // 时仍能得到真实进度；打开过渡该值通常为 0，继续依赖 viewport 刷新后的主算法。
+        if (t.hasCrop && t.maxCropW > 4f && t.maxCropH > 4f && cropW > 0f && cropH > 0f) {
+            float pRel = ShapeCurve.shrinkProgress(t.scale, true, cropW, cropH,
+                    t.maxCropW, t.maxCropH);
+            if (pRel > p && pRel < 1f) {
+                p = pRel;
+            }
+        }
+        if (t.hasCrop && cropW > 0f && cropH > 0f) {
+            float rel = (float) Math.sqrt(
+                    Math.min(1.0, cropW / t.maxCropW) * Math.min(1.0, cropH / t.maxCropH));
+            if (rel < shapeMinRel) {
+                shapeMinRel = rel;
+                shapeMinId = target.id;
+                shapeMinCropW = cropW;
+                shapeMinCropH = cropH;
+                shapeMinMaxW = t.maxCropW;
+                shapeMinMaxH = t.maxCropH;
+                shapeMinScale = t.scale;
+            }
+        }
         if (p > shapeMaxP) {
             shapeMaxP = p;
             shapeMaxId = target.id;
@@ -1273,10 +1325,14 @@ public final class LayerWatch {
                         + "｜接管 %d｜修正 %d｜Δv %.0f｜图层 %d"
                         + "｜分项 矩阵 %d 位置 %d 缩放 %d 透明 %d｜变形 %d"
                         + String.format(java.util.Locale.US,
-                        "｜形状 调%d 空%d 无%d 关%d 域%d 动%d 败%d maxp=%.2f(id=%d s=%.2f crop=%.0fx%.0f%s g=%d p=%d)",
+                        "｜形状 调%d 空%d 无%d 关%d 域%d 动%d 败%d maxp=%.2f(id=%d s=%.2f crop=%.0fx%.0f%s) "
+                        + "minRel=%.2f(id=%d crop=%.0fx%.0f max=%.0fx%.0f s=%.2f) vp=%.0fx%.0f g=%d p=%d",
                         shapeCalls, shapeTxNull, shapeNoTrack, shapeOff, shapeInRange,
                         shapeActive, shapeFail, shapeMaxP, shapeMaxId, shapeMaxScale,
                         shapeMaxCropW, shapeMaxCropH, shapeMaxHasCrop ? "C" : "-",
+                        shapeMinRel, shapeMinId, shapeMinCropW, shapeMinCropH,
+                        shapeMinMaxW, shapeMinMaxH, shapeMinScale,
+                        viewportW, viewportH,
                         genieOn ? 1 : 0, shapeProcess ? 1 : 0),
                 writes, geometryWrites, cropWrites, releases, skips, inferred, takeovers,
                 corrections, lastDeltaV, tracks.size(), matrixWrites, positionWrites,
