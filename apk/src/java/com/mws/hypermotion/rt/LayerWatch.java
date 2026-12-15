@@ -175,6 +175,7 @@ public final class LayerWatch {
     private int inferred;
     private long lastGeometryReal;
     private int releases;
+    private long lastNoTargetLog;
     private int skips;
     private double lastDeltaV;
 
@@ -763,10 +764,17 @@ public final class LayerWatch {
             pending.valid = false;
             // 这一行必须是 INFO：诊断页靠日志回答「松手时到底有没有目标」。以前它在 verbose
             // 里，默认关着，于是页面永远显示「松手 0 · 还没见到接管」—— 看起来像模块没动，
-            // 实际上只是没打日志。
-            HLog.i("松手：没有正在动的图层｜写入 " + writes
+            // 实际上只是没打日志。system_server 的触摸观察看到的是全屏所有触摸，普通点击也会
+            // 走到这里，所以最多每秒打一行（计数照常累加）。
+            String line = "松手：没有正在动的图层｜写入 " + writes
                     + "（geom " + geometryWrites + " / crop " + cropWrites + "）"
-                    + (real - lastGeometryReal < 80_000_000L ? "｜这段时间只有 setGeometry 写入" : ""));
+                    + (real - lastGeometryReal < 80_000_000L ? "｜这段时间只有 setGeometry 写入" : "");
+            if (real - lastNoTargetLog > 1_000_000_000L) {
+                lastNoTargetLog = real;
+                HLog.i(line);
+            } else {
+                HLog.v(line);
+            }
             return;
         }
         double vx = hot.vx();

@@ -1,5 +1,24 @@
 # 更新日志
 
+## 1.0.1-beta.2
+
+### 修复
+
+- **日志里的「松手 0 / 推断 0」是触摸 hook 挂错了方法。** 旧版挂的是
+  `ViewRootImpl.dispatchInputEvent(InputEvent)`：签名解析得到、hook 也能挂上，但它不在
+  Android 16 的正常输入链路上（native → `InputEventReceiver.dispatchInputEvent(int, InputEvent)`
+  → `onInputEvent` → ViewRootImpl 的 InputStage）。于是「挂上了」却一次触摸都收不到，
+  桌面进程的 `松手` 永远是 0，`inferRelease` 又在动画末端速度≈0 时才等到停顿，同样推断不出
+  可以交接的速度 —— 活动行只剩 `松手 0（推断 0）｜接管 0｜修正 0`。
+  现在统一由 `xposed/TouchHooks` 挂 `InputEventReceiver.dispatchInputEvent`，挂不上才退回
+  `View.dispatchTouchEvent`；日志里会出现「触摸观察：InputEventReceiver.dispatchInputEvent 已挂」。
+- **system_server 也接真实松手**：窗口管理器 / InputManagerService 的 PointerEventDispatcher
+  就是一个 `InputEventReceiver`，monitor 通道能收到全屏触摸。SystemServerHooks 现在也挂
+  `TouchHooks`，写入侧偏移可在真实的 `ACTION_UP` 那一帧起跳，不再依赖「写入停顿 80 ms」。
+- **触摸事件去重**：同一 MotionEvent 可能被多个接收者 / 多级 View 重复投递；`TouchTrace.feed`
+  按 `eventTime + action + pointerCount` 去重。system_server 看到全屏触摸，无目标的「松手」日志
+  节流到每秒一行（计数照常累加）。
+
 ## 1.0.1-beta.1
 
 ### 修复

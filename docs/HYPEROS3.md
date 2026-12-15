@@ -147,6 +147,7 @@ adb pull /data/local/tmp/gfx.trace
 | `system_server 已注入：Android 36` + `装入 system（…）` | system_server 那份装上了 | 作用域里没勾 `system`，或勾了没重启手机 |
 | `事务写入点：认出 N 个：…；挂上 M 个` | 按重载逐个挂，`setMatrix` 的三个重载 + `setScale` + position/alpha/geometry/crop | M < N 说明有写入点没挂上；N = 0 说明这个固件的 `Transaction` 上没有这些方法 |
 | `检测到打开过渡，开始接管` | 接管真的开始了（点图标也会走到这里） | 判据没满足：缩放要 < 0.75、连续两帧放大、写过 ≥ 3 次、速度为正；或系统动画倍率不是 1×（日志里有 `已停用接管`）；或裁剪小于视口（verbose 日志：`跳过接管：裁剪 … 小于视口`） |
+| `触摸观察：InputEventReceiver.dispatchInputEvent 已挂` | 松手时刻能精确到帧 | 没这行且回退也失败 → 看「触摸观察没挂上」；`松手 0` 同时检查桌面/system_server 是否都注入（system_server 需要重启手机） |
 | `松手 layer=… v=(…) px/s` | 松手时找到了「正在动的图层」 | 见下 |
 
 `松手` 那行出现之后，紧跟着应该是两种之一：

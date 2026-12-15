@@ -73,7 +73,7 @@ apk/
       Module                onModuleLoaded / onPackageLoaded / onPackageReady / onSystemServerStarting
       Hooks                 唯一允许的挂载写法：先试、失败即降级
       TransactionHooks      按 WritePoints 认领全部重载（桌面与 system_server 共用）
-      LauncherHooks / SystemServerHooks / Targets
+      LauncherHooks / SystemServerHooks / TouchHooks / Targets
     ui/                     设置页 + 演示
       M3                    M3E 设计系统：颜色角色、滑块、开关、分段、悬浮导航
       SettingsActivity      设置 / 诊断 / 关于三页
@@ -190,6 +190,12 @@ SystemUI 不再注入：那里只收得到触摸、不挂任何写入点，各�
 - **`setAlpha` 不计入图层热度。** 透明度不改几何；它若计入 `recentWrites`，别的模块或自定义
   视图写透明度会把静止图层推成松手时的 hot layer。`hottest()` 的过滤/排序在 `core/LayerPick`
   （主机测试锁着），图层表有 128 条硬上限。
+- **触摸观察挂 `InputEventReceiver.dispatchInputEvent(int, InputEvent)`（`xposed/TouchHooks`）。**
+  不要退回 `ViewRootImpl.dispatchInputEvent(InputEvent)`：它不在 Android 16 的正常输入链路上，
+  hook 会「成功」但一次都收不到（真机日志：`松手 0（推断 0）`）。桌面与 system_server 都挂；
+  system_server 靠 InputManagerService 的 PointerEventDispatcher（也是 InputEventReceiver）收到
+  全屏触摸的 `ACTION_UP`。同一事件可能重复投递，`TouchTrace.feed` 按事件时间去重；无目标松手
+  日志每秒最多一行。
 - **共存模块只提示不阻断。** `ui/Env` 检测 HyperCeiler / HyperLight（清单 `<queries>` 里也有
   这两个包名，漏了 `getPackageInfo` 会看不见），设置页「共存模块」只给建议文案；不要写
   「已兼容」的结论。

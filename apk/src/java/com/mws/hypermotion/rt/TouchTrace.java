@@ -24,6 +24,10 @@ public final class TouchTrace {
     private long lastNanos;
     private float downY;
     private float lastY;
+    /** 同一个 MotionEvent 可能被多个 InputEventReceiver 或 View 层级重复喂进来，按事件时间去重。 */
+    private long lastEventTime = Long.MIN_VALUE;
+    private int lastAction = -1;
+    private int lastPointerCount = -1;
 
     public interface Listener {
         void onDown(long nanos, float x, float y);
@@ -45,6 +49,14 @@ public final class TouchTrace {
             return false;
         }
         int action = ev.getActionMasked();
+        int pointers = ev.getPointerCount();
+        long eventTime = ev.getEventTime();
+        if (eventTime == lastEventTime && action == lastAction && pointers == lastPointerCount) {
+            return false; // 同一事件被重复投递（多级 View / 多个接收者），只算一次
+        }
+        lastEventTime = eventTime;
+        lastAction = action;
+        lastPointerCount = pointers;
         if (action == MotionEvent.ACTION_DOWN) {
             tracking = true;
             downNanos = eventNanos;
