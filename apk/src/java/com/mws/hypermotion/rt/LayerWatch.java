@@ -1352,9 +1352,15 @@ public final class LayerWatch {
         return n.contains("statusbar") || n.contains("status_bar")
                 || n.contains("navigationbar") || n.contains("navigation_bar")
                 || n.contains("notificationshade") || n.contains("notification_shade")
-                || n.contains("wallpaper") || n.contains("inputmethod")
-                || n.contains("screendecor") || n.contains("roundcorner")
-                || n.contains("com.miui.home");
+                || n.contains("notificationpanel") || n.contains("wallpaper")
+                || n.contains("inputmethod") || n.contains("screendecor")
+                || n.contains("roundcorner") || n.contains("systemui")
+                || n.contains("com.miui.home") || n.contains("miui.home")
+                || n.contains("miuihome") || n.contains("launcherhome")
+                || n.contains("workspace") || n.contains("hotseat")
+                || n.contains("dimmer") || n.contains("dim layer")
+                || n.contains("magnification") || n.contains("recents")
+                || n.contains("com.android.launcher");
     }
 
     /**
@@ -1420,56 +1426,77 @@ public final class LayerWatch {
         }
     }
 
-    /** 形状要写的 SurfaceControl 列表：先自己，再所有非系统/壁纸子层（含 buffer 的那层）。 */
+    /**
+     * 形状要写的 SurfaceControl 列表。<b>只写「最像是窗口 buffer」的那一层</b>，不再递归整棵子树：
+     * beta.3 曾经把 leash 下最多 4 层/16 个后代全写上，结果过渡容器里桌面/壁纸的子层
+     * （名字未必带 chrome 关键字）也被拉成漏斗，用户看到的是「整个桌面严重形变」。
+     *
+     * <ul>
+     *   <li>root 是动画 leash/容器（名字含 leash，或 reparent 记录里有子层）：只取<b>直接子层</b>里
+     *       的第一个非系统层 —— 那通常就是窗口自己的 buffer 面；</li>
+     *   <li>root 不是容器（本身就是窗口面）：只写 root 自己，不再波及子层；</li>
+     *   <li>容器本身没有 buffer，不再写它（写了也不会画，只会在快照合并时被动继承给别的子层）。</li>
+     * </ul>
+     */
     private List<SurfaceControl> shapeTargets(SurfaceControl root) {
-        List<SurfaceControl> out = new ArrayList<SurfaceControl>(3);
+        List<SurfaceControl> out = new ArrayList<SurfaceControl>(2);
         if (root == null) {
             return out;
         }
-        out.add(root);
-        addShapeChildren(Sf.layerId(root), out, 0);
-        return out;
-    }
-
-    private void addShapeChildren(long id, List<SurfaceControl> out, int depth) {
-        if (depth >= 4 || out.size() >= 16) {
-            return;
-        }
-        List<SurfaceControl> list = shapeChildren.get(id);
-        if (list == null) {
-            return;
-        }
-        List<SurfaceControl> copy;
-        synchronized (list) {
-            copy = new ArrayList<SurfaceControl>(list);
-        }
-        for (SurfaceControl c : copy) {
-            if (out.size() >= 16) {
-                break;
+        long rid = Sf.layerId(root);
+        String rname = Sf.layerName(root);
+        List<SurfaceControl> direct = directChildren(rid);
+        boolean container = isLeashName(rname) || !direct.isEmpty();
+        if (!container) {
+            if (!isChromeLayer(rname)) {
+                out.add(root);
             }
+            return out;
+        }
+        SurfaceControl best = null;
+        String bestName = "";
+        for (SurfaceControl c : direct) {
             if (c == null) {
                 continue;
             }
-            long cid = Sf.layerId(c);
-            if (cid == 0L) {
+            String cn = Sf.layerName(c);
+            if (isChromeLayer(cn)) {
                 continue;
             }
-            boolean dup = false;
-            for (SurfaceControl e : out) {
-                if (Sf.layerId(e) == cid) {
-                    dup = true;
-                    break;
+            // 优先挑名字像窗口的（带 #id 或 包名/Activity 的斜杠）；没有就取第一个非系统层。
+            if (best == null || (cn.indexOf('#') >= 0 && bestName.indexOf('#') < 0)) {
+                best = c;
+                bestName = cn;
+            }
+        }
+        if (best != null) {
+            out.add(best);
+        }
+        return out;
+    }
+
+    private List<SurfaceControl> directChildren(long id) {
+        List<SurfaceControl> out = new ArrayList<SurfaceControl>(2);
+        List<SurfaceControl> list = shapeChildren.get(id);
+        if (list == null) {
+            return out;
+        }
+        synchronized (list) {
+            for (SurfaceControl c : list) {
+                if (c != null && Sf.layerId(c) != 0L) {
+                    out.add(c);
                 }
             }
-            if (dup) {
-                continue;
-            }
-            if (isChromeLayer(Sf.layerName(c))) {
-                continue;
-            }
-            out.add(c);
-            addShapeChildren(cid, out, depth + 1);
         }
+        return out;
+    }
+
+    private static boolean isLeashName(String name) {
+        if (name == null || name.length() == 0) {
+            return false;
+        }
+        String n = name.toLowerCase(java.util.Locale.US);
+        return n.contains("animation-leash") || n.contains("leash") || n.contains("effectlayer");
     }
 
     private void clearShape(Target target, Track t) {

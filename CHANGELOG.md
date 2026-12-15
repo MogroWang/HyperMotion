@@ -1,5 +1,21 @@
 # 更新日志
 
+## 1.0.2-beta.4
+
+### 修复：不再让整个桌面/壁纸一起形变，只弯应用窗口自己那一层
+
+- beta.3 把形状写到「leash + 最多 4 层/16 个后代」，目标选得太宽：过渡容器里桌面/壁纸的子层
+  名字未必带 chrome 关键字（例如 `Workspace`/`Hotseat` 或空名字），于是上滑时桌面也被拉成
+  漏斗 —— 视觉上就是「整个桌面严重形变」。
+- `LayerWatch.shapeTargets` 改为**只写最像窗口 buffer 的那一层**：
+  - root 是动画 leash/容器（名字含 leash 或 reparent 记录有子层）：只取**直接子层**里第一个非
+    系统层，优先名字带 `#`（应用窗口面）；容器本身不再写（没 buffer 也不该让它被继承）；
+  - root 不是容器：只写 root 自己，不再递归子层；
+  - 过滤关键字补齐：`systemui`、`miui.home`、`miuihome`、`workspace`、`hotseat`、`dimmers`、
+    `magnification`、`notificationpanel`、`recents`、`com.android.launcher` 等，壁纸/状态栏/
+    导航栏/输入法/桌面内容都不再作为目标。
+- 着色器与补丁无需重新安装（SkSL 未变）；升级 APK 后**重启手机**让 `system_server` 换新 dex。
+
 ## 1.0.2-beta.3
 
 ### 修复（形状写到真正有 buffer 的子层；补丁旧版检测）
