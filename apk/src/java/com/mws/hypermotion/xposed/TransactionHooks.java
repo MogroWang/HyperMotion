@@ -302,6 +302,7 @@ final class TransactionHooks {
                             }
                             long id = Sf.layerId(sc);
                             long real = System.nanoTime();
+                            long tau = rt.tau();
                             float a = (Float) chain.getArg(1);
                             watch.onAlpha(id, a, real);
                             watch.resolvePending(id, real, tau);
@@ -337,6 +338,7 @@ final class TransactionHooks {
                             }
                             long id = Sf.layerId(sc);
                             long real = System.nanoTime();
+                            long tau = rt.tau();
                             android.graphics.Rect src = (android.graphics.Rect) chain.getArg(1);
                             android.graphics.Rect dst = (android.graphics.Rect) chain.getArg(2);
                             watch.onGeometry(id, src, dst, real);
@@ -372,6 +374,7 @@ final class TransactionHooks {
                             }
                             long id = Sf.layerId(sc);
                             long real = System.nanoTime();
+                            long tau = rt.tau();
                             android.graphics.Rect crop =
                                     (android.graphics.Rect) chain.getArg(1);
                             watch.onCrop(id, crop, real);
