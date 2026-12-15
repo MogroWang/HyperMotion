@@ -119,40 +119,45 @@ public final class Sf {
     /**
      * 调 setStretchEffect 写入 genie 参数。
      *
-     * <p>打包表与 {@code ksu-hypermotion/sksl/sf_genie.sksl} 里的注释逐项对应：
+     * <p><b>编码必须与 ksu-hypermotion/sksl/sf_genie.sksl 和 Android 16 的
+     * StretchShaderFactory 完全对齐</b>（旧版传 width=height=0 且假设 maxAmountX/Y 直接进
+     * uniform —— 实际它们不进 shader，还会被 StretchEffect::sanitize() 整个清空，
+     * 表现是「变形帧在涨、画面完全没变化」）：
      *
      * <pre>
-     *   maxAmountX = −1  → 这一帧画 genie（否则走原来的拉伸分支）
-     *   maxAmountY       → 混合符号：> 0 为 √u，< 0 为 1 − √(1 − u)
-     *   vectorX / vectorY        → 顶行宽度、顶行中心偏移（以矩形宽度为单位）
-     *   childL / childT          → 底行宽度、底行中心偏移
-     *   childR / childB          → 圆角半径（px）、内容高度与矩形高度之比 k
-     *   width / height           → 不用（0）
+     *   width / height  = 视口尺寸（必须 > 0，否则 sanitize 清空）
+     *   vectorX         = 收窄后的宽度比例 narrow（着色器读 uOverscrollX）
+     *   vectorY         = 方向 ±1（着色器读 uOverscrollY：≥0 下窄，&lt;0 上窄；必须非 0 才有 hasEffect）
+     *   maxAmountX / Y  = -1 / 1（只用于通过 sanitize 的非 0 检查；不进 shader uniform）
+     *   mappedChild.left = -12345 × width → uScrollX = -12345 当 genie 标记
+     *   mappedChild.top  = radiusRatio × height → uScrollY = 圆角比例
      * </pre>
      *
-     * <p>没打过补丁的合成器会把这一串当作普通的过滚动拉伸，看起来是一点轻微变形而不是漏斗，
-     * 属于可接受的降级 —— 它不会让画面出错，也不会崩。
-     *
-     * @param wTop     顶行宽度
-     * @param cxTop    顶行中心偏移
-     * @param wBottom  底行宽度
-     * @param cxBottom 底行中心偏移
-     * @param blend    -1 或 +1
-     * @param radius   圆角半径（px）
+     * @param viewportW 视口宽（像素，必须 > 0）
+     * @param viewportH 视口高（像素，必须 > 0）
+     * @param narrow    最窄处宽度比例（0.05..1）
+     * @param blend     > 0 底边收窄（漏斗下窄），< 0 顶边收窄
+     * @param radiusRatio 圆角半径 / min(视口宽, 视口高)
      */
     public static boolean setGenie(SurfaceControl.Transaction tx, SurfaceControl sc,
-                                   float wTop, float cxTop, float wBottom, float cxBottom,
-                                   float blend, float radius) {
+                                   float viewportW, float viewportH,
+                                   float narrow, float blend, float radiusRatio) {
         probe();
         if (mSetStretchEffect == null || tx == null || sc == null) {
             return false;
         }
+        if (!(viewportW > 1f) || !(viewportH > 1f)) {
+            return false;
+        }
+        float d = blend >= 0f ? 1f : -1f;
         try {
             mSetStretchEffect.invoke(tx, sc,
-                    0f, 0f,                          // width / height：不用
-                    wTop, cxTop,                     // vectorX / vectorY
-                    -1f, blend,                      // maxAmountX 为 genie 标记，maxAmountY 为混合符号
-                    wBottom, cxBottom, radius, 1f);  // childRelative*
+                    viewportW, viewportH,            // width / height：必须非 0
+                    narrow, d,                       // vectorX / vectorY → uOverscrollX / uOverscrollY
+                    -1f, 1f,                         // maxAmountX / maxAmountY：仅防 sanitize 清空
+                    -12345f * viewportW,             // mappedChild.left → uScrollX = -12345（标记）
+                    radiusRatio * viewportH,         // mappedChild.top → uScrollY
+                    0f, 0f);                         // right / bottom（未用）
             return true;
         } catch (Throwable t) {
             HLog.e("setStretchEffect 失败", t);

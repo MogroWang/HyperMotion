@@ -1188,6 +1188,13 @@ public final class LayerWatch {
             return;
         }
         t.sc = target.sc;
+        String targetName = Sf.layerName(target.sc);
+        if (isChromeLayer(targetName)) {
+            if (t.shapeOn) {
+                clearShape(target, t);
+            }
+            return;
+        }
         float cropW = t.cropR - t.cropL;
         float cropH = t.cropB - t.cropT;
         if (cropW > shapeGlobalCropW) {
@@ -1216,12 +1223,9 @@ public final class LayerWatch {
         // 兜底 2：窗口可能不是靠缩放/裁剪收缩，而是淡出/淡入（HyperOS 3 的日志里缩放恒 0、
         // 裁剪大量为 null/空）。此时用透明度进度 1−alpha；跳过系统栏/桌面/壁纸这类内容层。
         if (p < ShapeCurve.MIN_P && t.alpha > 0.05f && t.alpha < 0.95f) {
-            String nm = Sf.layerName(target.sc);
-            if (!isChromeLayer(nm)) {
-                float pAlpha = 1f - t.alpha;
-                if (pAlpha > p && pAlpha < 1f) {
-                    p = pAlpha;
-                }
+            float pAlpha = 1f - t.alpha;
+            if (pAlpha > p && pAlpha < 1f) {
+                p = pAlpha;
             }
         }
         if (t.hasCrop && cropW > 0f && cropH > 0f) {
@@ -1293,14 +1297,19 @@ public final class LayerWatch {
                 float speed = (float) (layerSpeed + Math.abs(touchVy) * 0.5);
                 ShapeCurve.Shape sh = shapeScratch;
                 if (ShapeCurve.compute(p, below, speed, cornerPx, sh)) {
-                    if (Sf.setGenie(target.tx, target.sc, sh.wTop, sh.cTop,
-                            sh.wBottom, sh.cBottom, sh.blend, sh.radius)) {
+                    float w = viewportW > 1f ? viewportW : 1080f;
+                    float h = viewportH > 1f ? viewportH : 2400f;
+                    float narrow = below ? sh.wBottom : sh.wTop;
+                    float radiusRatio = sh.radius / Math.min(w, h);
+                    if (Sf.setGenie(target.tx, target.sc, w, h,
+                            narrow, sh.blend, radiusRatio)) {
                         genieWrites++;
                         if (!t.shapeOn) {
                             t.shapeOn = true;
                             HLog.i(String.format(java.util.Locale.US,
-                                    "变形开始 layer=%d 进度=%.2f 顶宽=%.2f 底宽=%.2f 方向=%s",
-                                    target.id, p, sh.wTop, sh.wBottom, below ? "下" : "上"));
+                                    "变形开始 layer=%d[%s] 进度=%.2f 窄宽=%.2f 圆角=%.3f 方向=%s",
+                                    target.id, targetName, p, narrow, radiusRatio,
+                                    below ? "下" : "上"));
                         }
                         return;
                     } else {

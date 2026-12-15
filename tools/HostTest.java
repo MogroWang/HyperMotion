@@ -956,6 +956,15 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
                 ShaderPatch.missingUniforms(minSksl));
         check("缺 uniform 会报出来",
                 ShaderPatch.missingUniforms("uniform float x;").contains("uContentTexture"));
+        check("genie 着色器：带标记判断与方向（uScrollX/uOverscrollY）",
+                minSksl.contains("12345.0") && minSksl.contains("uScrollX")
+                        && minSksl.contains("uOverscrollY"));
+        String sfGenieSrc = readText("apk/src/java/com/mws/hypermotion/rt/Sf.java");
+        check("setGenie 编码：视口非零 + -12345 标记 + maxAmount 非零占位",
+                sfGenieSrc.contains("-12345f * viewportW")
+                        && sfGenieSrc.contains("viewportW, viewportH,")
+                        && sfGenieSrc.contains("-1f, 1f")
+                        && sfGenieSrc.contains("!(viewportW > 1f)"));
         check("折叠只去空白不做别的", "a\nb\n".equals(ShaderPatch.minify("a\r\n//c\n  b  \n")));
         check("空输入不炸", ShaderPatch.minify(null).length() == 0);
 

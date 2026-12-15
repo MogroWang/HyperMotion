@@ -1,5 +1,37 @@
 # 更新日志
 
+## 1.0.2-beta.2
+
+### 修复（这是「变形帧在涨但画面完全没变」的根因）
+
+- **对照 AOSP Android 16 `StretchShaderFactory` / `StretchEffect` 源码，上一版对
+  `setStretchEffect` 参数的两条假设都错了**：
+  1. `StretchEffect::sanitize()` 在 `RequestedLayerState` 应用事务时会把
+     `width==0 || height==0 || maxAmountX≈0 || maxAmountY≈0` 的效果**整个清空**。旧代码传
+     `width=0, height=0`，所以即便 `变形开始` 写了 1671 帧、反射调用全部成功，SurfaceFlinger
+     收到的仍是空效果 —— 画面自然一点没变。
+  2. 着色器拿不到 `maxAmountX/maxAmountY`。`createSkShader` 只把 `vectorX/Y` 映射成
+     `uOverscrollX/Y`，把 `mappedChildBounds.left/top / width/height` 映射成 `uScrollX/Y`，
+     而 `uDistanceStretched*` 固定为 `1/(1+|vec*|)`（永远为正）。旧着色器用
+     `uDistanceStretchedX >= 0` 判断是否 genie，恒成立 → **总是原样输出**。
+- 新编码（`Sf.setGenie` ↔ `sf_genie.sksl` 一一对应）：
+  - `width/height` = 视口尺寸（非 0，避免 sanitize 清空）；`maxAmountX/maxAmountY = -1/1` 仅占位；
+  - `vectorX` = 最窄处宽度比例 `narrow`（→ `uOverscrollX`）；
+  - `vectorY` = 方向 `±1`（→ `uOverscrollY`，≥0 漏斗下窄、<0 上窄，同时保证 `hasEffect()`）；
+  - `mappedChildBounds.left = -12345×width`（→ `uScrollX = -12345` 标记 genie 帧，系统自己的
+    拉伸效果没有这个值，原样放行）；`top = 圆角比例×height`（→ `uScrollY`）。
+  - 着色器按 `u = y/H`、`φ = √u` / `1−√(1−u)` 计算收窄宽度，圆角按 `uScrollY×min(W,H)`，
+    两侧透明区域直接丢弃。
+- 目标过滤：`applyShape` 先取图层名，命中系统栏/导航栏/通知栏/壁纸/输入法/圆角/`com.miui.home`
+  的图层直接跳过并清除旧形状；`变形开始` 日志带图层名。
+- **升级后必须重新点一次设置页「一键安装 / 更新补丁」并重启**（新的 SkSL 要重新写进
+  SurfaceFlinger 的着色器；原厂备份已保留，点更新会用备份原厂 + 新着色器重打）。
+
+### 验证
+
+- 主机断言 276 项（新增着色器标记 / setGenie 编码检查）+ Python 46 项 + 版本/作用域/资源同步通过；
+  `javac` 全量编译通过；未在本地打包，由 GitHub Actions 出 `v1.0.2-beta.2`。
+
 ## 1.0.2-beta.1
 
 ### 诊断 + 兜底

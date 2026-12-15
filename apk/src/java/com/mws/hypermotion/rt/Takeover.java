@@ -207,11 +207,16 @@ public final class Takeover {
         }
         float wTop = clamp((float) f.topWidth, 0.02f, 1f);
         float wBottom = clamp((float) f.bottomWidth, 0.02f, 1f);
-        float cTop = clamp((float) f.topCenter, -0.5f, 0.5f);
-        float cBottom = clamp((float) f.bottomCenter, -0.5f, 0.5f);
+        // 着色器只保留「漏斗」两参数编码（方向 + 最窄宽度）；中心偏移在接管路径里本来就
+        // 接近 0，且这条路径在本固件（缩放写入 0）不会触发。与 LayerWatch.applyShape 共用
+        // Sf.setGenie 的 Android 16 实际映射（width/height 非 0、-12345 标记、maxAmount 占位）。
+        float narrow = f.blend >= 0 ? wBottom : wTop;
         // 圆角随窗口长满而收到 0：全屏的窗口不该有圆角。
         float radius = cornerPx * clamp(1f - (float) s, 0f, 1f);
-        boolean ok = Sf.setGenie(transaction, sc, wTop, cTop, wBottom, cBottom, f.blend, radius);
+        float outW = viewportW > 1f ? viewportW : 1080f;
+        float outH = viewportH > 1f ? viewportH : 2400f;
+        boolean ok = Sf.setGenie(transaction, sc, outW, outH,
+                narrow, f.blend >= 0 ? 1f : -1f, radius / Math.min(outW, outH));
         if (ok) {
             genieWrote = true;
         }
