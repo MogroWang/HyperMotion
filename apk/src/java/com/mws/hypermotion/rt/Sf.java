@@ -19,6 +19,7 @@ public final class Sf {
     private static Method mSetPosition;
     private static Method mSetStretchEffect;
     private static Field mNativeObject;
+    private static Field mName;
     private static boolean probed;
 
     private Sf() {
@@ -56,6 +57,30 @@ public final class Sf {
             mNativeObject.setAccessible(true);
         } catch (Throwable ignored) {
         }
+        try {
+            mName = SurfaceControl.class.getDeclaredField("mName");
+            mName.setAccessible(true);
+        } catch (Throwable ignored) {
+            // 字段名因固件而异；拿不到就只用于诊断，不影响功能。
+        }
+    }
+
+    /** 图层名（只用于诊断/按名字避开系统栏与桌面层）；拿不到退回空串。 */
+    public static String layerName(SurfaceControl sc) {
+        if (sc == null) {
+            return "";
+        }
+        probe();
+        if (mName != null) {
+            try {
+                Object v = mName.get(sc);
+                if (v instanceof String) {
+                    return (String) v;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return "";
     }
 
     public static boolean hasSetMatrix() {

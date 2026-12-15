@@ -72,6 +72,8 @@ public final class LayerWatch {
         float scale = 1f;
         float alpha = 1f;
         boolean hasWrite;
+        /** 最近一次写入带着的 SurfaceControl，用于拿图层名调试（不持有强引用之外的东西）。 */
+        SurfaceControl sc;
         /** 跨线程读（写入在 Binder 线程、回收在帧线程）：不加 volatile 会把活着的图层当成死的。 */
         volatile long lastWriteReal;
         int writesInFrame;
@@ -232,7 +234,18 @@ public final class LayerWatch {
     private float shapeMaxCropW;
     private float shapeMaxCropH;
     private boolean shapeMaxHasCrop;
-    private float shapeMinRel = 1f;
+    private float shapeMinRel = 2f;
+    private int cropNulls;
+    private int cropEmpty;
+    private int cropPositive;
+    private float cropPosMinW = Float.MAX_VALUE;
+    private float cropPosMaxW;
+    private float cropPosMinH = Float.MAX_VALUE;
+    private float cropPosMaxH;
+    private float shapeScaleMin = Float.MAX_VALUE;
+    private float shapeScaleMax = -Float.MAX_VALUE;
+    private float shapeAlphaMin = Float.MAX_VALUE;
+    private float shapeAlphaMax = -Float.MAX_VALUE;
     private long shapeMinId;
     private float shapeMinCropW;
     private float shapeMinCropH;
@@ -340,7 +353,19 @@ public final class LayerWatch {
         lastGeometryReal = real;
         noteWrite(real);
         if (crop == null) {
+            cropNulls++;
             return;
+        }
+        int cw0 = crop.right - crop.left;
+        int ch0 = crop.bottom - crop.top;
+        if (cw0 <= 0 || ch0 <= 0) {
+            cropEmpty++;
+        } else {
+            cropPositive++;
+            if (cw0 < cropPosMinW) cropPosMinW = cw0;
+            if (cw0 > cropPosMaxW) cropPosMaxW = cw0;
+            if (ch0 < cropPosMinH) cropPosMinH = ch0;
+            if (ch0 > cropPosMaxH) cropPosMaxH = ch0;
         }
         // 裁剪也要进 track：HyperOS 的窗口过渡大量走 setCrop，而这条通道上的图层
         // 从来没有 setPosition / setMatrix 写入 —— 不跟踪它，hottest() 永远找不到目标，
@@ -906,8 +931,9 @@ public final class LayerWatch {
         pending.m0CropT = hot.cropT;
         // 阈值别定太高：一个缓慢的上滑也可能只有 200 px/s，那同样需要交接。
         pending.valid = Math.abs(vx) > 40 || Math.abs(vy) > 40 || Math.abs(vs) > 0.01;
-        HLog.i(String.format("松手 layer=%d v=(%.0f, %.0f) px/s vs=%.3f/s s=%.3f a=%.2f 通道=%s 接管=%s",
-                hot.id, vx, vy, vs, hot.scale, hot.alpha, useCrop ? "crop" : "matrix",
+        HLog.i(String.format("松手 layer=%d[%s] v=(%.0f, %.0f) px/s vs=%.3f/s s=%.3f a=%.2f 通道=%s 接管=%s",
+                hot.id, Sf.layerName(hot.sc), vx, vy, vs, hot.scale, hot.alpha,
+                useCrop ? "crop" : "matrix",
                 pending.valid ? "等下一帧" : "速度太小，不介入"));
 
         // 接管走矩阵通道：打开应用时缩放朝 1 变化、终点已知（全屏）。裁剪小于视口的不接管。
@@ -1161,6 +1187,7 @@ public final class LayerWatch {
             shapeNoTrack++;
             return;
         }
+        t.sc = target.sc;
         float cropW = t.cropR - t.cropL;
         float cropH = t.cropB - t.cropT;
         if (cropW > shapeGlobalCropW) {
@@ -1172,6 +1199,10 @@ public final class LayerWatch {
         // viewport 在 system_server 早期可能是 0：用见过的最大裁剪尺寸兜底，至少让进度能算。
         float vpW = viewportW > 1f ? viewportW : shapeGlobalCropW;
         float vpH = viewportH > 1f ? viewportH : shapeGlobalCropH;
+        if (t.scale < shapeScaleMin) shapeScaleMin = t.scale;
+        if (t.scale > shapeScaleMax) shapeScaleMax = t.scale;
+        if (t.alpha < shapeAlphaMin) shapeAlphaMin = t.alpha;
+        if (t.alpha > shapeAlphaMax) shapeAlphaMax = t.alpha;
         float p = ShapeCurve.shrinkProgress(t.scale, t.hasCrop, cropW, cropH, vpW, vpH);
         // 兜底：按这个图层历史最大裁剪来归一化。关闭过渡从全屏开始缩，viewport 取错/为 0
         // 时仍能得到真实进度；打开过渡该值通常为 0，继续依赖 viewport 刷新后的主算法。
@@ -1180,6 +1211,17 @@ public final class LayerWatch {
                     t.maxCropW, t.maxCropH);
             if (pRel > p && pRel < 1f) {
                 p = pRel;
+            }
+        }
+        // 兜底 2：窗口可能不是靠缩放/裁剪收缩，而是淡出/淡入（HyperOS 3 的日志里缩放恒 0、
+        // 裁剪大量为 null/空）。此时用透明度进度 1−alpha；跳过系统栏/桌面/壁纸这类内容层。
+        if (p < ShapeCurve.MIN_P && t.alpha > 0.05f && t.alpha < 0.95f) {
+            String nm = Sf.layerName(target.sc);
+            if (!isChromeLayer(nm)) {
+                float pAlpha = 1f - t.alpha;
+                if (pAlpha > p && pAlpha < 1f) {
+                    p = pAlpha;
+                }
             }
         }
         if (t.hasCrop && cropW > 0f && cropH > 0f) {
@@ -1236,8 +1278,9 @@ public final class LayerWatch {
                 || (lastReleaseReal > 0 && real - lastReleaseReal < 1_000_000_000L)
                 || real < t.openingUntilReal
                 || real < t.motionUntilReal;
-        boolean visible = t.alpha >= 0.05f && t.scale >= 0.04f
-                && !(t.hasCrop && ((t.cropR - t.cropL) < 4f || (t.cropB - t.cropT) < 4f));
+        boolean degenerateCrop = t.hasCrop && cropW > 0f && cropH > 0f
+                && (cropW < 4f || cropH < 4f);
+        boolean visible = t.alpha >= 0.05f && t.scale >= 0.04f && !degenerateCrop;
         if (visible && p > ShapeCurve.MIN_P && p < ShapeCurve.MAX_P && t.recentWrites >= 2) {
             shapeInRange++;
             if (activeWindow) {
@@ -1273,6 +1316,19 @@ public final class LayerWatch {
         if (t.shapeOn) {
             clearShape(target, t);
         }
+    }
+
+    private static boolean isChromeLayer(String name) {
+        if (name == null || name.length() == 0) {
+            return false;
+        }
+        String n = name.toLowerCase(java.util.Locale.US);
+        return n.contains("statusbar") || n.contains("status_bar")
+                || n.contains("navigationbar") || n.contains("navigation_bar")
+                || n.contains("notificationshade") || n.contains("notification_shade")
+                || n.contains("wallpaper") || n.contains("inputmethod")
+                || n.contains("screendecor") || n.contains("roundcorner")
+                || n.contains("com.miui.home");
     }
 
     private void clearShape(Target target, Track t) {
@@ -1326,12 +1382,23 @@ public final class LayerWatch {
                         + "｜分项 矩阵 %d 位置 %d 缩放 %d 透明 %d｜变形 %d"
                         + String.format(java.util.Locale.US,
                         "｜形状 调%d 空%d 无%d 关%d 域%d 动%d 败%d maxp=%.2f(id=%d s=%.2f crop=%.0fx%.0f%s) "
-                        + "minRel=%.2f(id=%d crop=%.0fx%.0f max=%.0fx%.0f s=%.2f) vp=%.0fx%.0f g=%d p=%d",
+                        + "minRel=%.2f(id=%d crop=%.0fx%.0f max=%.0fx%.0f) "
+                        + "cropN 空%d 零%d 正%d %.0f..%.0fx%.0f..%.0f "
+                        + "s=%.2f..%.2f a=%.2f..%.2f vp=%.0fx%.0f g=%d p=%d",
                         shapeCalls, shapeTxNull, shapeNoTrack, shapeOff, shapeInRange,
                         shapeActive, shapeFail, shapeMaxP, shapeMaxId, shapeMaxScale,
                         shapeMaxCropW, shapeMaxCropH, shapeMaxHasCrop ? "C" : "-",
                         shapeMinRel, shapeMinId, shapeMinCropW, shapeMinCropH,
-                        shapeMinMaxW, shapeMinMaxH, shapeMinScale,
+                        shapeMinMaxW, shapeMinMaxH,
+                        cropNulls, cropEmpty, cropPositive,
+                        cropPositive > 0 ? cropPosMinW : 0f,
+                        cropPositive > 0 ? cropPosMaxW : 0f,
+                        cropPositive > 0 ? cropPosMinH : 0f,
+                        cropPositive > 0 ? cropPosMaxH : 0f,
+                        shapeScaleMin == Float.MAX_VALUE ? 0f : shapeScaleMin,
+                        shapeScaleMax == -Float.MAX_VALUE ? 0f : shapeScaleMax,
+                        shapeAlphaMin == Float.MAX_VALUE ? 0f : shapeAlphaMin,
+                        shapeAlphaMax == -Float.MAX_VALUE ? 0f : shapeAlphaMax,
                         viewportW, viewportH,
                         genieOn ? 1 : 0, shapeProcess ? 1 : 0),
                 writes, geometryWrites, cropWrites, releases, skips, inferred, takeovers,
