@@ -56,6 +56,10 @@ public final class LayerWatch {
         float m0x;
         float m0y;
         float m0scale;
+        /** 这次交接走裁剪通道（速度取裁剪边缘，而不是矩阵 x/y）。 */
+        boolean useCrop;
+        float m0CropL;
+        float m0CropT;
         boolean valid;
     }
 
@@ -85,6 +89,8 @@ public final class LayerWatch {
         float cropB;
         final VelocityFit fitCropL = new VelocityFit();
         final VelocityFit fitCropT = new VelocityFit();
+        final VelocityFit fitCropR = new VelocityFit();
+        final VelocityFit fitCropB = new VelocityFit();
         final VelocityFit fitX = new VelocityFit();
         final VelocityFit fitY = new VelocityFit();
         final VelocityFit fitScale = new VelocityFit();
@@ -112,6 +118,44 @@ public final class LayerWatch {
 
         double vs() {
             return fitScale.count() >= 4 ? fitScale.quadratic() : fitScale.linear();
+        }
+
+        double cropLv() {
+            return fitCropL.count() >= 4 ? fitCropL.quadratic() : fitCropL.linear();
+        }
+
+        double cropTv() {
+            return fitCropT.count() >= 4 ? fitCropT.quadratic() : fitCropT.linear();
+        }
+
+        double cropRv() {
+            return fitCropR.count() >= 4 ? fitCropR.quadratic() : fitCropR.linear();
+        }
+
+        double cropBv() {
+            return fitCropB.count() >= 4 ? fitCropB.quadratic() : fitCropB.linear();
+        }
+
+        /** 裁剪通道的 x 速度：左/右边缘里动得更快的那条（对称扩张时取归一化方向）。 */
+        double cropVx() {
+            double l = cropLv();
+            double r = cropRv();
+            return Math.abs(l) >= Math.abs(r) ? l : r;
+        }
+
+        /** 裁剪通道的 y 速度：上/下边缘里动得更快的那条。 */
+        double cropVy() {
+            double t = cropTv();
+            double b = cropBv();
+            return Math.abs(t) >= Math.abs(b) ? t : b;
+        }
+
+        double cropSpeed() {
+            return Math.hypot(cropVx(), cropVy());
+        }
+
+        boolean useCropChannel() {
+            return LayerPick.useCrop(hasCrop, Math.hypot(vx(), vy()), cropSpeed());
         }
     }
 
@@ -268,8 +312,12 @@ public final class LayerWatch {
         t.sample(real);
         t.fitCropL.add(real, t.cropL);
         t.fitCropT.add(real, t.cropT);
+        t.fitCropR.add(real, t.cropR);
+        t.fitCropB.add(real, t.cropB);
         t.fitCropL.trim(real);
         t.fitCropT.trim(real);
+        t.fitCropR.trim(real);
+        t.fitCropB.trim(real);
         if (cropWrites <= 3) {
             HLog.i(String.format("setCrop #%d (%d, %d, %d, %d)",
                     id, crop.left, crop.top, crop.right, crop.bottom));
@@ -304,9 +352,7 @@ public final class LayerWatch {
             if (!t.hasCrop) {
                 continue;
             }
-            double vl = t.fitCropL.count() >= 4 ? t.fitCropL.quadratic() : t.fitCropL.linear();
-            double vt = t.fitCropT.count() >= 4 ? t.fitCropT.quadratic() : t.fitCropT.linear();
-            double speed = Math.hypot(vl, vt);
+            double speed = t.cropSpeed();
             if (speed > bestSpeed) {
                 bestSpeed = speed;
                 best = t;
@@ -315,8 +361,8 @@ public final class LayerWatch {
         if (best == null || bestSpeed < 60) {
             return;
         }
-        double vl = best.fitCropL.count() >= 4 ? best.fitCropL.quadratic() : best.fitCropL.linear();
-        double vt = best.fitCropT.count() >= 4 ? best.fitCropT.quadratic() : best.fitCropT.linear();
+        double vl = best.cropVx();
+        double vt = best.cropVy();
         float gain = prefs != null ? prefs.velocityGain() : 1f;
         float response = spec != null ? (float) spec.positionResponse : 0.42f;
         // 裁剪边缘的拟合偶尔会给出离谱的斜率（一帧里跳一大段）：限幅，否则偏移会把人吓一跳。
@@ -777,9 +823,14 @@ public final class LayerWatch {
             }
             return;
         }
-        double vx = hot.vx();
-        double vy = hot.vy();
+        double xyVx = hot.vx();
+        double xyVy = hot.vy();
         double vs = hot.vs();
+        // 只写裁剪的图层矩阵 x/y 基本不动，速度必须从裁剪边缘取；
+        // 否则这里读出来是 (0,0)，Δv≈0，偏移再起跳也看不见。
+        boolean useCrop = hot.useCropChannel();
+        double vx = useCrop ? hot.cropVx() : xyVx;
+        double vy = useCrop ? hot.cropVy() : xyVy;
         pending.layerId = hot.id;
         pending.releaseReal = real;
         pending.vPreX = vx;
@@ -788,15 +839,18 @@ public final class LayerWatch {
         pending.m0x = hot.x;
         pending.m0y = hot.y;
         pending.m0scale = hot.scale;
+        pending.useCrop = useCrop;
+        pending.m0CropL = hot.cropL;
+        pending.m0CropT = hot.cropT;
         // 阈值别定太高：一个缓慢的上滑也可能只有 200 px/s，那同样需要交接。
         pending.valid = Math.abs(vx) > 40 || Math.abs(vy) > 40 || Math.abs(vs) > 0.01;
-        HLog.i(String.format("松手 layer=%d v=(%.0f, %.0f) px/s vs=%.3f/s s=%.3f 接管=%s",
-                hot.id, vx, vy, vs, hot.scale,
+        HLog.i(String.format("松手 layer=%d v=(%.0f, %.0f) px/s vs=%.3f/s s=%.3f a=%.2f 通道=%s 接管=%s",
+                hot.id, vx, vy, vs, hot.scale, hot.alpha, useCrop ? "crop" : "matrix",
                 pending.valid ? "等下一帧" : "速度太小，不介入"));
 
-        // 接管：打开应用时缩放朝 1 变化、终点已知（全屏）。裁剪小于视口的不接管（疑似小窗/分屏）。
+        // 接管走矩阵通道：打开应用时缩放朝 1 变化、终点已知（全屏）。裁剪小于视口的不接管。
         if (takeoverOn && vs > 0.02 && hot.scale < 0.995f && cropAllowsTakeover(hot)) {
-            beginTakeover(hot.id, hot.scale, hot.x, hot.y, vs, vx, vy, tau);
+            beginTakeover(hot.id, hot.scale, hot.x, hot.y, vs, xyVx, xyVy, tau);
             pending.valid = false;
         }
     }
@@ -890,14 +944,27 @@ public final class LayerWatch {
             pending.valid = false;
             return;
         }
-        // 新曲线的第一帧可能还写着原来的值（那一帧它还没起步）。这时候算出来的
-        // v_后 是 0，Δv 就等于整个松手速度 —— 再叠上去会变成双倍速度。
-        // 所以等它真的动了再算；等了超过两帧还没动，说明这段过渡根本没在我们管的
-        // 图层上，放弃。
-        double mdx = t.x - pending.m0x;
-        double mdy = t.y - pending.m0y;
-        double mds = t.scale - pending.m0scale;
-        boolean moved = Math.abs(mdx) > 0.5 || Math.abs(mdy) > 0.5 || Math.abs(mds) > 0.001;
+        double s = dt / 1e9;
+        double vRomX;
+        double vRomY;
+        double vRomScale = (t.scale - pending.m0scale) / s;
+        boolean moved;
+        if (pending.useCrop) {
+            // 裁剪通道：读裁剪左/上边缘在新曲线下走了多少；只写 setCrop 的图层 x/y 不动，
+            // 旧实现会在这里判「两帧内没动这个图层」而放弃。
+            double dL = t.cropL - pending.m0CropL;
+            double dT = t.cropT - pending.m0CropT;
+            moved = Math.abs(dL) > 0.5 || Math.abs(dT) > 0.5;
+            vRomX = dL / s;
+            vRomY = dT / s;
+        } else {
+            double mdx = t.x - pending.m0x;
+            double mdy = t.y - pending.m0y;
+            double mds = t.scale - pending.m0scale;
+            moved = Math.abs(mdx) > 0.5 || Math.abs(mdy) > 0.5 || Math.abs(mds) > 0.001;
+            vRomX = mdx / s;
+            vRomY = mdy / s;
+        }
         if (!moved) {
             if (dt < 34_000_000L) {
                 return;
@@ -906,10 +973,6 @@ public final class LayerWatch {
             HLog.v("松手后系统两帧内没动这个图层，不介入");
             return;
         }
-        double s = dt / 1e9;
-        double vRomX = (t.x - pending.m0x) / s;
-        double vRomY = (t.y - pending.m0y) / s;
-        double vRomScale = (t.scale - pending.m0scale) / s;
         double dvx = pending.vPreX - vRomX;
         double dvy = pending.vPreY - vRomY;
         double dvs = pending.vPreScale - vRomScale;
@@ -922,11 +985,12 @@ public final class LayerWatch {
         }
         float response = prefs != null ? prefs.effectiveExtraResponse() : 0.28f;
         float gain = prefs != null ? prefs.velocityGain() : 1f;
-        offset.tag("layer=" + id);
+        String channel = pending.useCrop ? "crop" : "matrix";
+        offset.tag(channel + " layer=" + id);
         offset.begin(tau, id, dvx * gain, dvy * gain, dvs * gain, dvs * gain, 0.0, response);
         corrections++;
-        HLog.v(String.format("起跳 layer=%d Δv=(%.0f, %.0f) px/s, Δs=%.3f/s, response=%.0f ms",
-                id, dvx, dvy, dvs, response * 1000));
+        HLog.v(String.format("起跳 layer=%d 通道=%s Δv=(%.0f, %.0f) px/s, Δs=%.3f/s, response=%.0f ms",
+                id, channel, dvx, dvy, dvs, response * 1000));
     }
 
     /**
@@ -945,11 +1009,16 @@ public final class LayerWatch {
         for (Track t : tracks.values()) {
             // 只有「刚刚写过」的才算：之前的 bug 是这个字段从没被赋值，
             // 于是所有图层都被判为过期，松手时永远找不到目标。
-            boolean moving = Math.abs(t.scale - 1f) > 0.004f
-                    || Math.abs(t.x) > 2f || Math.abs(t.y) > 2f
-                    || (t.hasCrop && ((t.cropR - t.cropL) < t.cropWidth0 - 4f
-                    || t.cropT > t.cropTop0 + 4f));
-            candidates[i] = new LayerPick.Candidate(t.id, t.recentWrites, moving, t.lastWriteReal);
+            // 不再用「|scale-1|>0.004」判在动 —— 隐藏层 scale=0 会永远命中，把真目标挤掉；
+            // 改为可见性过滤 + 几何速度排序（矩阵平移与裁剪边缘取大者，见 core/LayerPick）。
+            boolean visible = LayerPick.visible(t.scale, t.alpha, t.hasCrop,
+                    t.cropR - t.cropL, t.cropB - t.cropT);
+            double speed = 0;
+            if (visible && t.recentWrites >= LayerPick.MIN_RECENT_WRITES) {
+                speed = Math.max(Math.hypot(t.vx(), t.vy()), t.cropSpeed());
+            }
+            candidates[i] = new LayerPick.Candidate(t.id, t.recentWrites, speed, visible,
+                    t.lastWriteReal);
             byIndex[i] = t;
             i++;
         }

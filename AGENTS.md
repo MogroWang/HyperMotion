@@ -86,7 +86,7 @@ apk/
       ModuleLog             用 root 读 logcat（不带 -t），交给 core/LogScan 解析
       Env / RootShell       环境检测（root / 框架 / 安装权限）与 su
 tools/
-  HostTest.java             主机断言（227 项）
+  HostTest.java             主机断言（236 项）
   version.py                版本解析、versionCode、发布类型、CHANGELOG 抽取
   verify_motion.py          独立重算文章里的数（46 项）
   fakes/                    假的事务类型（分类表按简单名匹配）
@@ -190,6 +190,11 @@ SystemUI 不再注入：那里只收得到触摸、不挂任何写入点，各�
 - **`setAlpha` 不计入图层热度。** 透明度不改几何；它若计入 `recentWrites`，别的模块或自定义
   视图写透明度会把静止图层推成松手时的 hot layer。`hottest()` 的过滤/排序在 `core/LayerPick`
   （主机测试锁着），图层表有 128 条硬上限。
+- **挑目标按几何速度、不按写入次数；裁剪通道用自己的速度。** 可见性过滤（`scale` 0.04..4、
+  `alpha ≥ 0.02`、裁剪 > 4 px）挡掉 `s=0` 的隐藏层；矩阵平移与裁剪边缘速度取大者排序。
+  `onRelease` 用 `useCrop` 决定走裁剪还是矩阵；`resolvePending` 在裁剪通道下用裁剪左/上边缘
+  位移算 `v_后`，且 `TransactionHooks` 在 `setCrop`/`setAlpha`/`setGeometry` 后也要调用它 ——
+  只写 `setCrop` 的图层，新曲线第一帧就在这些通道上。
 - **触摸观察挂 `InputEventReceiver.dispatchInputEvent(int, InputEvent)`（`xposed/TouchHooks`）。**
   不要退回 `ViewRootImpl.dispatchInputEvent(InputEvent)`：它不在 Android 16 的正常输入链路上，
   hook 会「成功」但一次都收不到（真机日志：`松手 0（推断 0）`）。桌面与 system_server 都挂；
@@ -320,7 +325,7 @@ SystemUI 不再注入：那里只收得到触摸、不挂任何写入点，各�
 ## 八、测试与构建
 
 ```sh
-./tools/host_test.sh          # Java 227 项 + Python 46 项 + 版本号 6 组 + 作用域检查
+./tools/host_test.sh          # Java 236 项 + Python 46 项 + 版本号 6 组 + 作用域检查
 ./apk/build.sh                # 出包（调试签名，指纹会核对）
 ./apk/build.sh --version      # 只打印「版本名 versionCode」，CI 与测试用它核对
 python3 tools/version.py selftest

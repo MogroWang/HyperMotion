@@ -915,20 +915,33 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
                 !TakeoverPolicy.cropAllowsTakeover(true, 0f, 0f, 1080f, 2400f));
 
         long pickNow = 1_000_000_000L;
+        check("隐藏层（scale=0）不可见", !LayerPick.visible(0f, 1f, false, 0f, 0f));
+        check("全透明图层不可见", !LayerPick.visible(0.5f, 0f, false, 0f, 0f));
+        check("正常窗口可见", LayerPick.visible(0.5f, 1f, false, 0f, 0f));
+        check("退化裁剪不可见", !LayerPick.visible(0.5f, 1f, true, 2f, 2f));
+        check("正常裁剪图层可见", LayerPick.visible(0.5f, 1f, true, 540f, 1000f));
+
+        check("只动裁剪时走裁剪通道", LayerPick.useCrop(true, 5, 800));
+        check("矩阵平移更快走矩阵通道", !LayerPick.useCrop(true, 900, 300));
+        check("没有裁剪通道走矩阵", !LayerPick.useCrop(false, 0, 900));
+        check("裁剪速度可忽略时不算裁剪通道", !LayerPick.useCrop(true, 0, 0.5));
+
         LayerPick.Candidate[] cs = {
-                new LayerPick.Candidate(1L, 5, true, pickNow - 40_000_000L),
-                new LayerPick.Candidate(2L, 5, true, pickNow - 10_000_000L),
-                new LayerPick.Candidate(3L, 9, true, pickNow - 100_000_000L),
-                new LayerPick.Candidate(4L, 9, false, pickNow - 10_000_000L),
-                new LayerPick.Candidate(5L, 1, true, pickNow - 10_000_000L),
+                new LayerPick.Candidate(1L, 50, 12, true, pickNow - 5_000_000L),
+                new LayerPick.Candidate(2L, 6, 1500, true, pickNow - 40_000_000L),
+                new LayerPick.Candidate(3L, 99, 9999, false, pickNow - 5_000_000L),
+                new LayerPick.Candidate(4L, 9, 8000, true, pickNow - 100_000_000L),
+                new LayerPick.Candidate(5L, 1, 5000, true, pickNow - 5_000_000L),
+                new LayerPick.Candidate(6L, 6, 0.2, true, pickNow - 5_000_000L),
         };
-        check("hot layer：过滤过期 / 不动 / 写入过少；同写入数选最近写过",
+        check("hot layer：按几何速度选，过滤隐藏/过期/写得少/静止，不按写入次数",
                 LayerPick.best(cs, cs.length, pickNow) == 1);
-        LayerPick.Candidate[] cs2 = {
-                new LayerPick.Candidate(10L, 5, true, pickNow - 10_000_000L),
-                new LayerPick.Candidate(11L, 8, true, pickNow - 50_000_000L),
+        LayerPick.Candidate[] tie = {
+                new LayerPick.Candidate(10L, 6, 1500, true, pickNow - 40_000_000L),
+                new LayerPick.Candidate(11L, 6, 1500, true, pickNow - 10_000_000L),
         };
-        check("hot layer：写入次数多的优先", LayerPick.best(cs2, cs2.length, pickNow) == 1);
+        check("hot layer：同速度同写入数选最近写过的",
+                LayerPick.best(tie, tie.length, pickNow) == 1);
         check("hot layer：没有合格候选返回 -1",
                 LayerPick.best(new LayerPick.Candidate[0], 0, pickNow) == -1);
         check("hot layer：空数组不炸", LayerPick.best(null, 0, pickNow) == -1);

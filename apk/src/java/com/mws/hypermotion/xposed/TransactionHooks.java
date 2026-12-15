@@ -304,6 +304,7 @@ final class TransactionHooks {
                             long real = System.nanoTime();
                             float a = (Float) chain.getArg(1);
                             watch.onAlpha(id, a, real);
+                            watch.resolvePending(id, real, tau);
                             target.set(id, sc, chain.getThisObject());
                             float patched = watch.patchAlpha(target, a);
                             afterWrite(rt, watch, real);
@@ -339,6 +340,7 @@ final class TransactionHooks {
                             android.graphics.Rect src = (android.graphics.Rect) chain.getArg(1);
                             android.graphics.Rect dst = (android.graphics.Rect) chain.getArg(2);
                             watch.onGeometry(id, src, dst, real);
+                            watch.resolvePending(id, real, tau);
                             target.set(id, sc, chain.getThisObject());
                             android.graphics.Rect moved = watch.patchGeometry(target, dst);
                             afterWrite(rt, watch, real);
@@ -373,6 +375,9 @@ final class TransactionHooks {
                             android.graphics.Rect crop =
                                     (android.graphics.Rect) chain.getArg(1);
                             watch.onCrop(id, crop, real);
+                            // 只写 setCrop 的图层：下一帧的裁剪就是「新曲线的第一个值」，
+                            // 不动它（这里不 resolve），裁剪通道的 Δv 永远算不出来。
+                            watch.resolvePending(id, real, tau);
                             target.set(id, sc, chain.getThisObject());
                             android.graphics.Rect moved = watch.patchCrop(target, crop);
                             afterWrite(rt, watch, real);
