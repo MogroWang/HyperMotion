@@ -1463,7 +1463,7 @@ public final class LayerWatch {
         List<SurfaceControl> direct = directChildren(rid);
         boolean container = isLeashName(rname) || !direct.isEmpty();
         if (!container) {
-            if (!isChromeLayer(rname)) {
+            if (looksLikeAppWindow(rname)) {
                 out.add(root);
             }
             return out;
@@ -1475,10 +1475,11 @@ public final class LayerWatch {
                 continue;
             }
             String cn = Sf.layerName(c);
-            if (isChromeLayer(cn)) {
+            // 只接受「包名/Activity」形态的窗口名；桌面内部层（LauncherRootView / Workspace /
+            // Hotseat / 空名 / SurfaceView[...] 等）永远不选，避免又把桌面拉变形。
+            if (!looksLikeAppWindow(cn)) {
                 continue;
             }
-            // 优先挑名字像窗口的（带 #id 或 包名/Activity 的斜杠）；没有就取第一个非系统层。
             if (best == null || (cn.indexOf('#') >= 0 && bestName.indexOf('#') < 0)) {
                 best = c;
                 bestName = cn;
@@ -1488,6 +1489,36 @@ public final class LayerWatch {
             out.add(best);
         }
         return out;
+    }
+
+    /**
+     * 白名单：图层名必须像「应用窗口」—— 含「包名(带点)/Activity」结构且不是桌面/系统/壁纸。
+     * 这是 beta.5 在桌面进程放开形状后桌面又被拉变形的根治：以前是黑名单关键字，桌面内部层
+     * 名字（LauncherRootView 等）没命中就漏过去；现在改成白名单，不像应用窗口的一律不写。
+     */
+    private static boolean looksLikeAppWindow(String name) {
+        if (name == null || name.length() == 0) {
+            return false;
+        }
+        if (isChromeLayer(name)) {
+            return false;
+        }
+        String n = name.toLowerCase(java.util.Locale.US);
+        int slash = n.indexOf('/');
+        if (slash <= 0 || slash >= n.length() - 1) {
+            return false;
+        }
+        int start = slash;
+        while (start > 0) {
+            char c = n.charAt(start - 1);
+            if (Character.isLetterOrDigit(c) || c == '.' || c == '_') {
+                start--;
+            } else {
+                break;
+            }
+        }
+        String pkg = n.substring(start, slash);
+        return pkg.length() >= 4 && pkg.indexOf('.') > 0;
     }
 
     private List<SurfaceControl> directChildren(long id) {
