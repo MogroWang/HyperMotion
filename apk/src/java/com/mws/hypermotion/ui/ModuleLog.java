@@ -188,7 +188,8 @@ final class ModuleLog {
                         .append("｜松手 ").append(scan.liveReleases)
                         .append("（推断 ").append(scan.liveInferred).append("）")
                         .append("｜接管 ").append(scan.liveTakeovers)
-                        .append("｜修正 ").append(scan.liveCorrections);
+                        .append("｜修正 ").append(scan.liveCorrections)
+                        .append("｜变形 ").append(scan.liveShapes);
                 if (scan.liveWrites == 0) {
                     b.append("\n还没看到任何图层写入 —— 做一次上滑再看");
                 }

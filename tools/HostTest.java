@@ -1026,6 +1026,66 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
                 !ShaderPatch.patch(new byte[0], realSksl).ok
                         && !ShaderPatch.patch(blob, "  ").ok);
 
+        System.out.println("\n22. 形状覆盖层：进度 → genie 两行参数（ShapeCurve）");
+        check("全屏（scale=1、无裁剪）进度为 0",
+                ShapeCurve.shrinkProgress(1f, false, 0f, 0f, 1080f, 2400f) == 0f);
+        near("矩阵缩到 0.5 → 进度 0.5",
+                ShapeCurve.shrinkProgress(0.5f, false, 0f, 0f, 1080f, 2400f), 0.5f, 1e-6);
+        near("裁剪面积剩四分之一（面积开方 = 0.5）→ 进度 0.5",
+                ShapeCurve.shrinkProgress(1f, true, 540f, 1200f, 1080f, 2400f), 0.5f, 1e-6);
+        near("缩放与裁剪同时变小取更小的 span",
+                ShapeCurve.shrinkProgress(0.8f, true, 540f, 1200f, 1080f, 2400f), 0.5f, 1e-6);
+        near("视口无效不炸",
+                ShapeCurve.shrinkProgress(0.5f, true, 100f, 100f, 0f, 0f), 0f, 1e-9);
+        check("收完（scale→0）进度接近 1",
+                ShapeCurve.shrinkProgress(0.01f, true, 1f, 1f, 1080f, 2400f) > 0.999f);
+
+        ShapeCurve.Shape sh = new ShapeCurve.Shape();
+        check("进度太小不画", !ShapeCurve.compute(ShapeCurve.MIN_P, true, 0f, 48f, sh));
+        check("进度太大不画", !ShapeCurve.compute(ShapeCurve.MAX_P, true, 0f, 48f, sh));
+        check("进度恰在 MIN 边界不画（要严格大于）", !ShapeCurve.compute(0.01f, true, 0f, 48f, sh));
+        check("图标在下：顶宽 1，底行收窄，blend=+1",
+                ShapeCurve.compute(0.5f, true, 0f, 48f, sh) && sh.active
+                        && sh.wTop == 1f && Math.abs(sh.wBottom - 0.5f) < 1e-6
+                        && sh.blend == 1f && sh.cTop == 0f && sh.cBottom == 0f);
+        near("圆角随进度给（48px × (0.45+0.35p)）", sh.radius, 30.0f, 1e-4);
+        check("图标在上：顶行收窄，底宽 1，blend=-1",
+                ShapeCurve.compute(0.5f, false, 0f, 48f, sh) && sh.active
+                        && Math.abs(sh.wTop - 0.5f) < 1e-6 && sh.wBottom == 1f
+                        && sh.blend == -1f);
+        float midNarrow;
+        ShapeCurve.compute(0.5f, false, 0f, 48f, sh);
+        midNarrow = sh.wTop;
+        ShapeCurve.compute(0.25f, false, 0f, 48f, sh);
+        float earlyNarrow = sh.wTop;
+        check("中途（p=0.5）比起步（p=0.25）收得更窄",
+                midNarrow < earlyNarrow && earlyNarrow < 1f,
+                String.format("mid=%.3f early=%.3f", midNarrow, earlyNarrow));
+        ShapeCurve.compute(0.5f, false, 6000f, 48f, sh);
+        check("速度更快收得更窄（跟手增益），但不窄于 0.28",
+                sh.wTop < midNarrow && sh.wTop >= 0.28f,
+                String.format("fast=%.3f", sh.wTop));
+        ShapeCurve.compute(0.5f, true, 0f, 0f, sh);
+        check("没有圆角上限时半径为 0", sh.radius == 0f);
+        ShapeCurve.Shape reset = new ShapeCurve.Shape();
+        reset.wTop = 0.2f;
+        reset.reset();
+        check("reset 恢复中性形状", !reset.active && reset.wTop == 1f && reset.wBottom == 1f);
+
+        String act2 = "12-15 19:40:00.000 2554 4145 I HyperMotion: 19:40:00.000"
+                + " 活动 写入 8018（geom 0 / crop 857）｜松手 81（无目标 51 / 推断 0）"
+                + "｜接管 0｜修正 10｜Δv 3｜图层 18｜分项 矩阵 2726 位置 327 缩放 0 透明 4845"
+                + "｜变形 42";
+        LogScan.Scan a7 = LogScan.of(act2);
+        check("活动行：解析尾部的变形帧数", a7.liveShapes == 42, String.valueOf(a7.liveShapes));
+        check("活动行：变形计数不干扰前面的数",
+                a7.liveWrites == 8018 && a7.liveCrop == 857 && a7.liveReleases == 81
+                        && a7.liveCorrections == 10 && a7.liveShapes == 42);
+        LogScan.Scan a8 = LogScan.of("12-15 19:40:00.000 2554 4145 I HyperMotion:"
+                + " 活动 写入 10（geom 0 / crop 5）｜松手 1（无目标 0 / 推断 0）｜接管 0｜修正 0"
+                + "｜Δv 0｜图层 1｜分项 矩阵 1 位置 0 缩放 0 透明 2");
+        check("旧活动行没有变形字段时为 0", a8.liveShapes == 0);
+
         System.out.println();
         if (fail == 0) {
             System.out.println("全部 " + pass + " 项通过");

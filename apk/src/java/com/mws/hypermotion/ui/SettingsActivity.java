@@ -510,7 +510,7 @@ public final class SettingsActivity extends Activity {
                     }
                 }));
         basic.addView(m.divider());
-        basic.addView(m.row("窗口变形（漏斗）", "需要配套的 SurfaceFlinger 补丁；没打补丁时自动不写",
+        basic.addView(m.row("窗口变形（漏斗）", "上滑拖动与打开应用时按进度弯曲窗口；需要补丁在位，没打补丁时自动不写",
                 bool(Prefs.K_GENIE, true), new M3.Compound() {
                     public void onChanged(boolean v) {
                         wBool(Prefs.K_GENIE, v);
@@ -695,6 +695,7 @@ public final class SettingsActivity extends Activity {
                 + "有输出但「写入 0」：这个固件的过渡没走我们认领的写入点。\n"
                 + "「写入」在涨但「推断 / 修正」0：最后一次写入后没有帧可跑，或没达到推断条件（看详细日志「推断松手」/「停用接管」）。\n"
                 + "「接管 0」：裁剪通道的过渡没有矩阵写入，接管替换不了它，走的是加法偏移（看「推断」/「修正」）。\n"
+                + "「变形 0」：确认「变形着色器」补丁在位、「窗口变形（漏斗）」开着；开启后做一次上滑或打开应用。\n"
                 + "有「装入」但挂上 0 个写入点：把这一行发出来。");
         h.setPadding(0, m.dp(4), 0, m.dp(14));
         help.addView(h);

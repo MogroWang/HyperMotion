@@ -5,6 +5,7 @@ import android.view.SurfaceControl;
 
 import com.mws.hypermotion.core.LayerPick;
 import com.mws.hypermotion.core.MotionSpec;
+import com.mws.hypermotion.core.ShapeCurve;
 import com.mws.hypermotion.core.TakeoverPolicy;
 import com.mws.hypermotion.core.VelocityFit;
 
@@ -95,6 +96,12 @@ public final class LayerWatch {
         final VelocityFit fitY = new VelocityFit();
         final VelocityFit fitScale = new VelocityFit();
         long prevReal;
+        /** 变形覆盖层：这个图层当前是否被写过 setStretchEffect（要负责清掉）。 */
+        boolean shapeOn;
+        /** 上一次算出的收进进度，用来从「变小」判断这是打开过渡（不是松手）。 */
+        float lastShapeP;
+        /** 打开过渡的变形窗口截止时刻（真实纳秒）。 */
+        long openingUntilReal;
 
         void sample(long real) {
             if (prevReal != 0 && real > prevReal) {
@@ -198,6 +205,15 @@ public final class LayerWatch {
     private boolean additiveOn = true;
     private boolean takeoverOn;
     private boolean genieOn;
+    /** 只有 system_server 里的写入才是窗口过渡的几何（桌面进程只写自己的内容层）。 */
+    private boolean shapeProcess;
+    private boolean gestureCandidate;
+    private boolean gestureDown;
+    private float touchStartY;
+    private float touchVy;
+    private long lastReleaseReal;
+    private final ShapeCurve.Shape shapeScratch = new ShapeCurve.Shape();
+    private int shapeClears;
     private float viewportW;
     private float viewportH;
     private float cornerPx;
@@ -245,6 +261,11 @@ public final class LayerWatch {
     /** 变形只在打过补丁的合成器上写；没打补丁时写进去只会被当成过滚动拉伸。 */
     public void setGenie(boolean on) {
         this.genieOn = on;
+    }
+
+    /** 形状覆盖层只在窗口管理器所在的 system_server 进程里驱动（那里写窗口的裁剪/矩阵）。 */
+    public void setShapeProcess(boolean on) {
+        this.shapeProcess = on;
     }
 
     /** 图层视口尺寸（打开动画的终点是全屏，所以取显示尺寸）与圆角上限。 */
@@ -804,6 +825,11 @@ public final class LayerWatch {
     public void onRelease(long real, long tau) {
         Track hot = hottest(real);
         lastReleaseTau = tau;
+        if (gestureDown) {
+            lastReleaseReal = real;
+        }
+        gestureDown = false;
+        gestureCandidate = false;
         releases++;
         if (hot == null) {
             skips++;
@@ -1045,14 +1071,106 @@ public final class LayerWatch {
         }
     }
 
-    /** 又按住屏幕：系统重新接管，偏移快速让出，接管立刻结束。 */
-    public void onTouchDown(long tau) {
+    /**
+     * 又按住屏幕：系统重新接管，偏移快速让出，接管立刻结束。
+     *
+     * <p>形状覆盖层只在「从屏幕下部开始、向上滑」的手势里算拖动阶段；否则控制中心下拉、边缘
+     * 返回这些触摸也会画出不该有的漏斗。
+     */
+    public void onTouchDown(long tau, float y) {
         pending.valid = false;
+        gestureCandidate = y >= viewportH * 0.62f;
+        gestureDown = false;
+        touchStartY = y;
+        touchVy = 0f;
+        lastReleaseReal = 0L;
         if (takeover.active()) {
             takeover.end("用户重新按住");
         }
         if (offset.active()) {
             offset.foldAway(tau);
+        }
+    }
+
+    /** 手指移动：只记「是否已经形成向上的拖动」与手指纵向速度，不消费事件。 */
+    public void onTouchMove(long tau, float y, double vy) {
+        if (vy > 100000 || vy < -100000 || Double.isNaN(vy)) {
+            touchVy = 0f;
+        } else {
+            touchVy = (float) vy;
+        }
+        if (gestureCandidate && !gestureDown && y < touchStartY - 24f) {
+            gestureDown = true;
+        }
+    }
+
+    /**
+     * 在同一个事务里追加形状：系统自己的裁剪/矩阵继续跟手，我们只写 setStretchEffect。
+     *
+     * <p>进度由当前可见比例估计；手上滑的拖动阶段、松手后的 1 s 内、以及检测到窗口连续变大的
+     * 打开过渡里生效。图层重新写回全屏（p→0）或收完（p→0.92）/不可见时写一次清除，绝不留
+     * 残留形状。
+     */
+    public void applyShape(Target target, long real, long tau) {
+        if (target == null || target.tx == null || target.sc == null) {
+            return;
+        }
+        Track t = tracks.get(target.id);
+        if (t == null) {
+            return;
+        }
+        boolean canWrite = genieOn && shapeProcess && !takeover.active();
+        if (!canWrite) {
+            if (t.shapeOn) {
+                clearShape(target, t);
+            }
+            return;
+        }
+        float p = ShapeCurve.shrinkProgress(t.scale, t.hasCrop,
+                t.cropR - t.cropL, t.cropB - t.cropT, viewportW, viewportH);
+        // 覆盖层不抢几何：靠系统写入里 「p 连续变小」判断打开过渡（点图标没有拖动）。
+        if (t.lastShapeP > 0f && p < t.lastShapeP - 0.004f && p > 0.04f && p < 0.9f
+                && t.recentWrites >= 2) {
+            t.openingUntilReal = real + 900_000_000L;
+        }
+        t.lastShapeP = p;
+        boolean activeWindow = gestureDown
+                || (lastReleaseReal > 0 && real - lastReleaseReal < 1_000_000_000L)
+                || real < t.openingUntilReal;
+        boolean visible = t.alpha >= 0.05f && t.scale >= 0.04f
+                && !(t.hasCrop && ((t.cropR - t.cropL) < 4f || (t.cropB - t.cropT) < 4f));
+        if (activeWindow && visible && p > ShapeCurve.MIN_P && p < ShapeCurve.MAX_P
+                && t.recentWrites >= 2) {
+            // 图标 / 终点方向用窗口当前中心近似：在下半屏就按「漏斗下窄」，上半屏反过来。
+            double cy = t.y + t.scale * (t.hasCrop
+                    ? (t.cropT + t.cropB) * 0.5f : viewportH * 0.5f);
+            boolean below = cy >= viewportH * 0.5f;
+            double layerSpeed = Math.max(t.cropSpeed(), Math.hypot(t.vx(), t.vy()));
+            float speed = (float) (layerSpeed + Math.abs(touchVy) * 0.5);
+            ShapeCurve.Shape sh = shapeScratch;
+            if (ShapeCurve.compute(p, below, speed, cornerPx, sh)
+                    && Sf.setGenie(target.tx, target.sc, sh.wTop, sh.cTop,
+                    sh.wBottom, sh.cBottom, sh.blend, sh.radius)) {
+                genieWrites++;
+                if (!t.shapeOn) {
+                    t.shapeOn = true;
+                    HLog.i(String.format(java.util.Locale.US,
+                            "变形开始 layer=%d 进度=%.2f 顶宽=%.2f 底宽=%.2f 方向=%s",
+                            target.id, p, sh.wTop, sh.wBottom, below ? "下" : "上"));
+                }
+                return;
+            }
+        }
+        if (t.shapeOn) {
+            clearShape(target, t);
+        }
+    }
+
+    private void clearShape(Target target, Track t) {
+        if (Sf.clearStretch(target.tx, target.sc)) {
+            shapeClears++;
+            t.shapeOn = false;
+            HLog.i("变形清除 layer=" + target.id);
         }
     }
 
@@ -1096,10 +1214,10 @@ public final class LayerWatch {
     public String activityLine() {
         return String.format("活动 写入 %d（geom %d / crop %d）｜松手 %d（无目标 %d / 推断 %d）"
                         + "｜接管 %d｜修正 %d｜Δv %.0f｜图层 %d"
-                        + "｜分项 矩阵 %d 位置 %d 缩放 %d 透明 %d",
+                        + "｜分项 矩阵 %d 位置 %d 缩放 %d 透明 %d｜变形 %d",
                 writes, geometryWrites, cropWrites, releases, skips, inferred, takeovers,
                 corrections, lastDeltaV, tracks.size(), matrixWrites, positionWrites,
-                scaleWrites, alphaWrites);
+                scaleWrites, alphaWrites, genieWrites);
     }
 
     public String describe() {

@@ -120,6 +120,8 @@ public final class MotionRuntime {
         this.layerWatch.setPrefs(prefs);
         this.layerWatch.setSpec(spec);
         this.layerWatch.setViewport(viewportW, viewportH, cornerPx);
+        // 形状覆盖层只驱动窗口管理器所在进程的窗口过渡；桌面进程只写自己的内容层。
+        this.layerWatch.setShapeProcess(kind == Kind.SYSTEM_SERVER);
         // 总开关关掉时仍然装 hook，但只旁路：诊断页照常有心跳，改写一处都不做。
         this.layerWatch.setAdditive(on && prefs.additive());
         // 系统动画倍率不是 1× 时停用接管：时间轴与接管弹簧对不上（见 TakeoverPolicy）。
@@ -145,7 +147,7 @@ public final class MotionRuntime {
         this.touch.setListener(new TouchTrace.Listener() {
             public void onDown(long nanos, float x, float y) {
                 clock.reset(nanos);
-                layerWatch.onTouchDown(clock.timeNanos());
+                layerWatch.onTouchDown(clock.timeNanos(), y);
                 poke();
             }
 
@@ -155,6 +157,7 @@ public final class MotionRuntime {
             }
 
             public void onMove(long nanos, float x, float y, double vy) {
+                layerWatch.onTouchMove(clock.timeNanos(), y, vy);
                 poke();
             }
         });
@@ -413,6 +416,7 @@ public final class MotionRuntime {
         layerWatch.setAdditive(on && prefs.additive());
         layerWatch.setTakeover(on && prefs.takeover() && animScalesNormal);
         layerWatch.setGenie(on && prefs.genie() && patchedCompositor);
+        layerWatch.setShapeProcess(kind == Kind.SYSTEM_SERVER);
         HLog.setVerbose(prefs.verbose());
     }
 

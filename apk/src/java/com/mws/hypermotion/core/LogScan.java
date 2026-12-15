@@ -51,6 +51,8 @@ public final class LogScan {
         public int liveInferred;
         public int liveTakeovers;
         public int liveCorrections;
+        /** 活动行末尾的「变形 N」（补丁在位后运行时写入的形状帧数）；旧日志没有就是 0。 */
+        public int liveShapes;
         /** 「推断松手（写入停顿）」日志的行数（没有实时活动行时兜底）。 */
         public int inferred;
         /** 最后一条「松手 …」（不管有没有目标）。 */
@@ -222,6 +224,7 @@ public final class LogScan {
                         s.liveTakeovers = n[5];
                         s.liveCorrections = n[6];
                     }
+                    s.liveShapes = numberAfter(body, "变形 ");
                 }
             }
             if (body.startsWith("推断松手")) {
@@ -327,7 +330,30 @@ public final class LogScan {
         return b.toString();
     }
 
-    /** 行内的所有整数，按出现顺序。用于解析「活动 写入 12（geom 0 / crop 0）…」。 */
+    /** {@code key} 后第一个整数（用于「变形 N」这类尾部计数）；没有返回 0。 */
+    private static int numberAfter(String body, String key) {
+        int i = body.indexOf(key);
+        if (i < 0) {
+            return 0;
+        }
+        i += key.length();
+        while (i < body.length() && body.charAt(i) == ' ') {
+            i++;
+        }
+        int v = 0;
+        boolean any = false;
+        while (i < body.length()) {
+            char ch = body.charAt(i);
+            if (ch < '0' || ch > '9') {
+                break;
+            }
+            v = v * 10 + (ch - '0');
+            any = true;
+            i++;
+        }
+        return any ? v : 0;
+    }
+
     /** 行内的所有整数，按出现顺序。用于解析「活动 写入 12（geom 0 / crop 0）…」。 */
     private static int[] numbersOf(String body) {
         int count = 0;

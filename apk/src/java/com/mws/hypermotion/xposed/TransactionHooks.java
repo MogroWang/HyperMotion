@@ -173,6 +173,7 @@ final class TransactionHooks {
                             watch.onMatrix(id, m, f9, real, tau);
                             watch.resolvePending(id, real, tau);
                             target.set(id, sc, chain.getThisObject());
+                            watch.applyShape(target, real, tau);
                             LayerWatch.Patch p = watch.patchMatrix(target, m, f9, tau);
                             afterWrite(rt, watch, real);
                             if (p == null) {
@@ -212,6 +213,7 @@ final class TransactionHooks {
                             watch.onMatrix4(id, a, b, c, d, real, tau);
                             watch.resolvePending(id, real, tau);
                             target.set(id, sc, chain.getThisObject());
+                            watch.applyShape(target, real, tau);
                             float[] p = watch.patchMatrix4(target, a, b, c, d, tau);
                             afterWrite(rt, watch, real);
                             if (p == null) {
@@ -244,6 +246,7 @@ final class TransactionHooks {
                             watch.onScale(id, sx, sy, real, tau);
                             watch.resolvePending(id, real, tau);
                             target.set(id, sc, chain.getThisObject());
+                            watch.applyShape(target, real, tau);
                             float[] p = watch.patchScale(target, sx, sy, tau);
                             afterWrite(rt, watch, real);
                             if (p == null) {
@@ -276,6 +279,7 @@ final class TransactionHooks {
                             watch.onPosition(id, x, y, real, tau);
                             watch.resolvePending(id, real, tau);
                             target.set(id, sc, chain.getThisObject());
+                            watch.applyShape(target, real, tau);
                             float[] shifted = watch.patchPosition(target, x, y);
                             afterWrite(rt, watch, real);
                             if (shifted == null) {
@@ -307,6 +311,7 @@ final class TransactionHooks {
                             watch.onAlpha(id, a, real);
                             watch.resolvePending(id, real, tau);
                             target.set(id, sc, chain.getThisObject());
+                            watch.applyShape(target, real, tau);
                             float patched = watch.patchAlpha(target, a);
                             afterWrite(rt, watch, real);
                             if (patched == a) {
@@ -344,6 +349,7 @@ final class TransactionHooks {
                             watch.onGeometry(id, src, dst, real);
                             watch.resolvePending(id, real, tau);
                             target.set(id, sc, chain.getThisObject());
+                            watch.applyShape(target, real, tau);
                             android.graphics.Rect moved = watch.patchGeometry(target, dst);
                             afterWrite(rt, watch, real);
                             if (moved == null) {
@@ -382,6 +388,7 @@ final class TransactionHooks {
                             // 不动它（这里不 resolve），裁剪通道的 Δv 永远算不出来。
                             watch.resolvePending(id, real, tau);
                             target.set(id, sc, chain.getThisObject());
+                            watch.applyShape(target, real, tau);
                             android.graphics.Rect moved = watch.patchCrop(target, crop);
                             afterWrite(rt, watch, real);
                             if (moved == null) {
