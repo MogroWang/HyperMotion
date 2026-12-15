@@ -102,6 +102,8 @@ public final class LayerWatch {
         float lastShapeP;
         /** 打开过渡的变形窗口截止时刻（真实纳秒）。 */
         long openingUntilReal;
+        /** 任意方向几何在变的过渡窗口截止时刻：不依赖触摸/方向，兜底打开与关闭。 */
+        long motionUntilReal;
 
         void sample(long real) {
             if (prevReal != 0 && real > prevReal) {
@@ -214,6 +216,20 @@ public final class LayerWatch {
     private long lastReleaseReal;
     private final ShapeCurve.Shape shapeScratch = new ShapeCurve.Shape();
     private int shapeClears;
+    private int shapeCalls;
+    private int shapeTxNull;
+    private int shapeNoTrack;
+    private int shapeOff;
+    private int shapeInRange;
+    private int shapeActive;
+    private int shapeFail;
+    private float shapeMaxP;
+    private long shapeMaxId;
+    private float shapeMaxScale;
+    private float shapeMaxCropW;
+    private float shapeMaxCropH;
+    private boolean shapeMaxHasCrop;
+    private boolean shapeWarned;
     private float viewportW;
     private float viewportH;
     private float cornerPx;
@@ -1112,53 +1128,94 @@ public final class LayerWatch {
      * 残留形状。
      */
     public void applyShape(Target target, long real, long tau) {
-        if (target == null || target.tx == null || target.sc == null) {
+        shapeCalls++;
+        if (target == null) {
+            return;
+        }
+        if (target.tx == null || target.sc == null) {
+            shapeTxNull++;
             return;
         }
         Track t = tracks.get(target.id);
         if (t == null) {
+            shapeNoTrack++;
             return;
+        }
+        float p = ShapeCurve.shrinkProgress(t.scale, t.hasCrop,
+                t.cropR - t.cropL, t.cropB - t.cropT, viewportW, viewportH);
+        if (p > shapeMaxP) {
+            shapeMaxP = p;
+            shapeMaxId = target.id;
+            shapeMaxScale = t.scale;
+            shapeMaxCropW = t.cropR - t.cropL;
+            shapeMaxCropH = t.cropB - t.cropT;
+            shapeMaxHasCrop = t.hasCrop;
         }
         boolean canWrite = genieOn && shapeProcess && !takeover.active();
         if (!canWrite) {
+            shapeOff++;
             if (t.shapeOn) {
                 clearShape(target, t);
             }
             return;
         }
-        float p = ShapeCurve.shrinkProgress(t.scale, t.hasCrop,
-                t.cropR - t.cropL, t.cropB - t.cropT, viewportW, viewportH);
-        // 覆盖层不抢几何：靠系统写入里 「p 连续变小」判断打开过渡（点图标没有拖动）。
-        if (t.lastShapeP > 0f && p < t.lastShapeP - 0.004f && p > 0.04f && p < 0.9f
-                && t.recentWrites >= 2) {
-            t.openingUntilReal = real + 900_000_000L;
+        if (!Sf.hasStretchEffect()) {
+            shapeFail++;
+            if (!shapeWarned) {
+                shapeWarned = true;
+                HLog.w("变形：setStretchEffect 反射不可用（Sf.hasStretchEffect=false）");
+            }
+            if (t.shapeOn) {
+                clearShape(target, t);
+            }
+            return;
+        }
+        // 不依赖触摸：只要同一个图层的进度在连续写入里明显变化，就认为它正处在过渡里。
+        // 打开（p 变小）与关闭（p 变大）都覆盖；触摸的 gestureDown 只是更早、更稳定的信号。
+        if (t.lastShapeP > 0f && Math.abs(p - t.lastShapeP) > 0.004f
+                && p > 0.04f && p < 0.9f && t.recentWrites >= 2) {
+            t.motionUntilReal = real + 400_000_000L;
+            if (p < t.lastShapeP) {
+                t.openingUntilReal = real + 900_000_000L;
+            }
         }
         t.lastShapeP = p;
         boolean activeWindow = gestureDown
                 || (lastReleaseReal > 0 && real - lastReleaseReal < 1_000_000_000L)
-                || real < t.openingUntilReal;
+                || real < t.openingUntilReal
+                || real < t.motionUntilReal;
         boolean visible = t.alpha >= 0.05f && t.scale >= 0.04f
                 && !(t.hasCrop && ((t.cropR - t.cropL) < 4f || (t.cropB - t.cropT) < 4f));
-        if (activeWindow && visible && p > ShapeCurve.MIN_P && p < ShapeCurve.MAX_P
-                && t.recentWrites >= 2) {
-            // 图标 / 终点方向用窗口当前中心近似：在下半屏就按「漏斗下窄」，上半屏反过来。
-            double cy = t.y + t.scale * (t.hasCrop
-                    ? (t.cropT + t.cropB) * 0.5f : viewportH * 0.5f);
-            boolean below = cy >= viewportH * 0.5f;
-            double layerSpeed = Math.max(t.cropSpeed(), Math.hypot(t.vx(), t.vy()));
-            float speed = (float) (layerSpeed + Math.abs(touchVy) * 0.5);
-            ShapeCurve.Shape sh = shapeScratch;
-            if (ShapeCurve.compute(p, below, speed, cornerPx, sh)
-                    && Sf.setGenie(target.tx, target.sc, sh.wTop, sh.cTop,
-                    sh.wBottom, sh.cBottom, sh.blend, sh.radius)) {
-                genieWrites++;
-                if (!t.shapeOn) {
-                    t.shapeOn = true;
-                    HLog.i(String.format(java.util.Locale.US,
-                            "变形开始 layer=%d 进度=%.2f 顶宽=%.2f 底宽=%.2f 方向=%s",
-                            target.id, p, sh.wTop, sh.wBottom, below ? "下" : "上"));
+        if (visible && p > ShapeCurve.MIN_P && p < ShapeCurve.MAX_P && t.recentWrites >= 2) {
+            shapeInRange++;
+            if (activeWindow) {
+                shapeActive++;
+                // 图标 / 终点方向用窗口当前中心近似：在下半屏就按「漏斗下窄」，上半屏反过来。
+                double cy = t.y + t.scale * (t.hasCrop
+                        ? (t.cropT + t.cropB) * 0.5f : viewportH * 0.5f);
+                boolean below = cy >= viewportH * 0.5f;
+                double layerSpeed = Math.max(t.cropSpeed(), Math.hypot(t.vx(), t.vy()));
+                float speed = (float) (layerSpeed + Math.abs(touchVy) * 0.5);
+                ShapeCurve.Shape sh = shapeScratch;
+                if (ShapeCurve.compute(p, below, speed, cornerPx, sh)) {
+                    if (Sf.setGenie(target.tx, target.sc, sh.wTop, sh.cTop,
+                            sh.wBottom, sh.cBottom, sh.blend, sh.radius)) {
+                        genieWrites++;
+                        if (!t.shapeOn) {
+                            t.shapeOn = true;
+                            HLog.i(String.format(java.util.Locale.US,
+                                    "变形开始 layer=%d 进度=%.2f 顶宽=%.2f 底宽=%.2f 方向=%s",
+                                    target.id, p, sh.wTop, sh.wBottom, below ? "下" : "上"));
+                        }
+                        return;
+                    } else {
+                        shapeFail++;
+                        if (!shapeWarned) {
+                            shapeWarned = true;
+                            HLog.w("变形：Sf.setGenie 写入失败（setStretchEffect 不可用或抛异常）");
+                        }
+                    }
                 }
-                return;
             }
         }
         if (t.shapeOn) {
@@ -1214,7 +1271,13 @@ public final class LayerWatch {
     public String activityLine() {
         return String.format("活动 写入 %d（geom %d / crop %d）｜松手 %d（无目标 %d / 推断 %d）"
                         + "｜接管 %d｜修正 %d｜Δv %.0f｜图层 %d"
-                        + "｜分项 矩阵 %d 位置 %d 缩放 %d 透明 %d｜变形 %d",
+                        + "｜分项 矩阵 %d 位置 %d 缩放 %d 透明 %d｜变形 %d"
+                        + String.format(java.util.Locale.US,
+                        "｜形状 调%d 空%d 无%d 关%d 域%d 动%d 败%d maxp=%.2f(id=%d s=%.2f crop=%.0fx%.0f%s g=%d p=%d)",
+                        shapeCalls, shapeTxNull, shapeNoTrack, shapeOff, shapeInRange,
+                        shapeActive, shapeFail, shapeMaxP, shapeMaxId, shapeMaxScale,
+                        shapeMaxCropW, shapeMaxCropH, shapeMaxHasCrop ? "C" : "-",
+                        genieOn ? 1 : 0, shapeProcess ? 1 : 0),
                 writes, geometryWrites, cropWrites, releases, skips, inferred, takeovers,
                 corrections, lastDeltaV, tracks.size(), matrixWrites, positionWrites,
                 scaleWrites, alphaWrites, genieWrites);

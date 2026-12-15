@@ -1085,6 +1085,13 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
                 + " 活动 写入 10（geom 0 / crop 5）｜松手 1（无目标 0 / 推断 0）｜接管 0｜修正 0"
                 + "｜Δv 0｜图层 1｜分项 矩阵 1 位置 0 缩放 0 透明 2");
         check("旧活动行没有变形字段时为 0", a8.liveShapes == 0);
+        LogScan.Scan a9 = LogScan.of("12-15 19:47:12.441 2581 4143 I HyperMotion:"
+                + " 活动 写入 6236（geom 0 / crop 836）｜松手 49（无目标 35 / 推断 0）｜接管 0｜修正 5"
+                + "｜Δv 153｜图层 9｜分项 矩阵 1775 位置 287 缩放 0 透明 4057｜变形 42"
+                + "｜形状 调10 空0 无0 关0 域2 动2 败0 maxp=0.65(id=1 s=0.50 crop=540x1200C g=1 p=1)");
+        check("尾部追加形状诊断不影响已解析字段",
+                a9.liveWrites == 6236 && a9.liveReleases == 49 && a9.liveCorrections == 5
+                        && a9.liveShapes == 42);
 
         System.out.println();
         if (fail == 0) {
