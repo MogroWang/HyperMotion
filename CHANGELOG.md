@@ -1,5 +1,30 @@
 # 更新日志
 
+## 1.0.1-beta.4
+
+### 新增
+
+- **设置页一键安装 / 卸载变形着色器补丁（合成器补丁）**：不再必须用电脑跑 `build.sh`。
+  设置页新增「变形着色器」卡片，显示补丁在位 / 待重启 / 已卸载与日志末行，提供
+  「一键安装 / 更新补丁」「卸载补丁」「刷新状态」。
+  - 安装流程全部在手机上完成：申请 root → 读取本机原厂 `/system/bin/surfaceflinger`
+    （若当前补丁在运行则读取上次的原厂备份，并核对系统指纹与 `stock.sha256`）→
+    `core/ShaderPatch` 按与 `sf_patch.py` 相同的规则找段、校验长度、原地替换 →
+    把原厂二进制备份到 `/data/adb/hypermotion_sf/stock.bin`（连同系统指纹）→ 写入
+    `/data/adb/modules/hypermotion_sf/`（模块脚本、`module.prop`、补丁版 SF、两份 SHA）
+    并逐项回读校验。任何一步失败都会清理模块目录并给出原因，不会留下半个模块。
+  - 卸载：关闭 `persist.hypermotion.sf`、写 `disable`、删除模块目录与 `pending`，
+    保留原厂备份；重启后由系统原厂分区恢复 SurfaceFlinger（不修改系统分区）。
+  - 兜底：仍保留模块自身的 pending / SHA-256 / disable 三道开机校验；开机异常时再次
+    开机会自动退回原厂，也可进 root 管理器安全模式或删除模块目录。
+  - 新增内置资源 `assets/sf_genie.sksl` 与 `assets/sf_module/*.sh`，与
+    `ksu-hypermotion/` 同源；主机测试逐个 cmp，防止 APK 内置脚本与源脚本走样。
+  - `RootShell` 增加二进制输出（读几 MB 的原厂 SF）与 stdin 写入（写模块文件）通道；
+    输出不再走 UTF-8 与 64 KB 截断。
+  - 注意：本版只接通「补丁安装器」。设置页「窗口变形（漏斗）」仍走运行时原有的
+    `Takeover` / `genie` 逻辑；补丁在位后日志诊断会显示「合成器补丁 在位 / 变形 开」，
+    但补丁本身不改变图层几何（更完整的变形/跟手改写留到后续版本）。
+
 ## 1.0.1-beta.3
 
 ### 修复

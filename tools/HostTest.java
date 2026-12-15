@@ -946,6 +946,86 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
                 LayerPick.best(new LayerPick.Candidate[0], 0, pickNow) == -1);
         check("hot layer：空数组不炸", LayerPick.best(null, 0, pickNow) == -1);
 
+        System.out.println("\n21. 合成器着色器补丁（ShaderPatch）");
+        String realSksl = readText("apk/src/assets/sf_genie.sksl");
+        check("内置着色器资源可读", realSksl.length() > 1000, realSksl.length() + " chars");
+        String minSksl = ShaderPatch.minify(realSksl);
+        check("去注释后不含 //", !minSksl.contains("//"));
+        check("末尾保留换行", minSksl.endsWith("\n"));
+        check("必需 uniform 齐全", ShaderPatch.missingUniforms(minSksl).isEmpty(),
+                ShaderPatch.missingUniforms(minSksl));
+        check("缺 uniform 会报出来",
+                ShaderPatch.missingUniforms("uniform float x;").contains("uContentTexture"));
+        check("折叠只去空白不做别的", "a\nb\n".equals(ShaderPatch.minify("a\r\n//c\n  b  \n")));
+        check("空输入不炸", ShaderPatch.minify(null).length() == 0);
+
+        check("SHA-256 空串标准向量",
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                        .equals(ShaderPatch.sha256(new byte[0])));
+
+        StringBuilder fake = new StringBuilder();
+        fake.append("uniform shader uContentTexture;\n")
+                .append("uniform float uMaxStretchIntensity;\n")
+                .append("uniform float uOverscrollX;\n")
+                .append("uniform float uDistanceStretchedX;\n");
+        for (int i = 0; i < 600; i++) {
+            fake.append("float pad").append(i).append(" = 0.0;\n");
+        }
+        byte[] stock = fake.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] blob = new byte[36 + stock.length + 1 + 64];
+        blob[0] = 0x7f;
+        blob[1] = 'E';
+        blob[2] = 'L';
+        blob[3] = 'F';
+        System.arraycopy(stock, 0, blob, 36, stock.length);
+        java.util.List<ShaderPatch.Range> hits = ShaderPatch.findCandidates(blob);
+        check("按 NUL 边界找到唯一着色器段",
+                hits.size() == 1 && hits.get(0).start == 36
+                        && hits.get(0).end == 36 + stock.length);
+        ShaderPatch.Result okPatch = ShaderPatch.patch(blob, realSksl);
+        check("着色器打补丁成功", okPatch.ok, okPatch.error);
+        check("补丁不改变文件长度", okPatch.ok && okPatch.patched.length == blob.length);
+        check("补丁记录偏移/容量/新长度",
+                okPatch.ok && okPatch.offset == 36
+                        && okPatch.capacity == stock.length
+                        && okPatch.replacementLength == minSksl
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
+        check("补丁后 SHA-256 一致",
+                okPatch.ok && ShaderPatch.sha256(okPatch.patched).equals(okPatch.patchedSha256)
+                        && ShaderPatch.sha256(blob).equals(okPatch.stockSha256));
+        boolean zeroTail = okPatch.ok;
+        if (zeroTail) {
+            for (int i = 36 + okPatch.replacementLength; i < 36 + stock.length; i++) {
+                if (okPatch.patched[i] != 0) {
+                    zeroTail = false;
+                    break;
+                }
+            }
+        }
+        check("替换串尾部用 NUL 填满", zeroTail);
+
+        byte[] noAnchor = new byte[300];
+        check("没有 anchor 直接拒绝",
+                !ShaderPatch.patch(noAnchor, realSksl).ok
+                        && ShaderPatch.patch(noAnchor, realSksl).error.contains("找不到拉伸着色器"));
+        byte[] dup = new byte[stock.length * 2 + 4];
+        System.arraycopy(stock, 0, dup, 0, stock.length);
+        System.arraycopy(stock, 0, dup, stock.length + 2, stock.length);
+        check("两处候选直接拒绝",
+                ShaderPatch.findCandidates(dup).size() == 2
+                        && ShaderPatch.patch(dup, realSksl).error.contains("2 处候选"));
+        byte[] tiny = new byte[260];
+        java.util.Arrays.fill(tiny, (byte) 'x');
+        byte[] anchor = ("uniform shader uContentTexture; uniform float uMaxStretchIntensity;"
+                + " uniform float uOverscrollX; uniform float uDistanceStretchedX;").getBytes(
+                java.nio.charset.StandardCharsets.UTF_8);
+        System.arraycopy(anchor, 0, tiny, 0, anchor.length);
+        check("超长（放不下）直接拒绝",
+                ShaderPatch.patch(tiny, realSksl).error.contains("放不下"));
+        check("空原厂/空着色器不炸",
+                !ShaderPatch.patch(new byte[0], realSksl).ok
+                        && !ShaderPatch.patch(blob, "  ").ok);
+
         System.out.println();
         if (fail == 0) {
             System.out.println("全部 " + pass + " 项通过");
@@ -965,6 +1045,15 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
             return f;
         } catch (Exception e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    private static String readText(String path) {
+        try {
+            return new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(path)),
+                    java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
         }
     }
 

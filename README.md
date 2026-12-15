@@ -44,6 +44,11 @@
    `system` 那部分要重启手机才生效。
 4. 回到设置页看「运行环境」：root、模块管理器、安装权限三项都应是绿点；
    「共存模块」一行会列出检测到的 HyperCeiler / HyperLight（只提示，不阻断）。
+5. **窗口变形需要的合成器补丁可以在设置页「变形着色器」里一键安装**（需 root）：
+   它会现读本机原厂 `/system/bin/surfaceflinger`、把原厂备份到 `/data/adb/hypermotion_sf/stock.bin`，
+   再把打过补丁的模块写到 `/data/adb/modules/hypermotion_sf/`；**必须重启一次生效**。
+   卸载补丁会删除模块并关闭属性，重启后即回到原厂（不改系统分区）。
+   也可以在电脑上用 `ksu-hypermotion/build.sh` 手动打包安装（见 `ksu-hypermotion/README.md`）。
 
 > 没有 root 就没有注入；App 会把原因写出来，并给出去授权的入口。
 
@@ -116,8 +121,9 @@
 
 ## 边界
 
-- **窗口变形（genie）是实验性的**：要按你自己的固件构建 `ksu-hypermotion` 里的
-  SurfaceFlinger 补丁；没打补丁时模块一次 `setStretchEffect` 都不会写，窗口以矩形飞行。
+- **窗口变形（genie）是实验性的**：要给本机 SurfaceFlinger 打补丁（设置页「变形着色器」一键安装，
+  或按你的固件用 `ksu-hypermotion/build.sh` 构建）；没打补丁时模块一次 `setStretchEffect` 都不会写，
+  窗口以矩形飞行。
 - **接管打开动画**默认开，它直接改写图层矩阵 —— 认错图层会让窗口飞错方向，遇到就关掉。
 - **没有在真机上验证。** 所有「可用」的判断来自引擎层测试、代码走查与社区反馈，
   不是设备实测。有人跑通并留下证据之前，这句话都会留在这里。

@@ -351,6 +351,145 @@ public final class RootShell {
         }
     }
 
+    /**
+     * 二进制输出 / 输入的一条命令结果。
+     *
+     * <p>为什么不能复用 {@link Result}：读原厂 SurfaceFlinger（几 MB）和写模块文件都要走原始
+     * 字节；{@link #run} 把输出按 UTF-8 解码且最多留 64 KB，拿它读二进制会直接截断写坏。
+     */
+    public static final class Capture {
+        public final int code;
+        public final byte[] out;
+        public final String err;
+        public final String via;
+
+        Capture(int code, byte[] out, String err, String via) {
+            this.code = code;
+            this.out = out == null ? new byte[0] : out;
+            this.err = err == null ? "" : err.trim();
+            this.via = via == null ? "su" : via;
+        }
+
+        public boolean ok() {
+            return code == 0;
+        }
+
+        public String error() {
+            if (err.length() > 0) {
+                String s = err.length() > 240 ? err.substring(0, 240) + "…" : err;
+                return s;
+            }
+            return code == 0 ? "" : "退出码 " + code;
+        }
+    }
+
+    /** 跑一条 root 命令并把 stdout 原样按字节收回（stderr 单独收）。 */
+    public static Capture capture(String command, long timeoutSeconds) {
+        return capture(command, null, timeoutSeconds);
+    }
+
+    /** 跑一条 root 命令，把 {@code input} 从 stdin 喂进去（写大文件用）。 */
+    public static Capture send(String command, byte[] input, long timeoutSeconds) {
+        return capture(command, input, timeoutSeconds);
+    }
+
+    private static Capture capture(String command, byte[] input, long timeoutSeconds) {
+        String lastErr = "没有可用的 su";
+        for (String su : SU_PATHS) {
+            Process p = null;
+            try {
+                ProcessBuilder pb = new ProcessBuilder(su, "-c", command);
+                try {
+                    Map<String, String> env = pb.environment();
+                    String inherited = env.get("PATH");
+                    env.put("PATH", inherited == null || inherited.length() == 0
+                            ? CHILD_PATH : CHILD_PATH + ":" + inherited);
+                    env.put("HOME", "/");
+                    if (!env.containsKey("ANDROID_DATA")) {
+                        env.put("ANDROID_DATA", "/data");
+                    }
+                } catch (Throwable ignored) {
+                }
+                p = pb.start();
+                final Process proc = p;
+                final ByteArrayOutputStream out = new ByteArrayOutputStream();
+                final ByteArrayOutputStream err = new ByteArrayOutputStream();
+                Thread ro = new Thread(new Runnable() {
+                    public void run() {
+                        drain(proc.getInputStream(), out, 64 * 1024 * 1024);
+                    }
+                }, "hypermotion-su-out");
+                Thread re = new Thread(new Runnable() {
+                    public void run() {
+                        drain(proc.getErrorStream(), err, 256 * 1024);
+                    }
+                }, "hypermotion-su-err");
+                ro.setDaemon(true);
+                re.setDaemon(true);
+                ro.start();
+                re.start();
+                // stdin 也放独立线程：大文件写入可能阻塞，不能挡住超时计时。
+                final byte[] feed = input;
+                Thread wi = new Thread(new Runnable() {
+                    public void run() {
+                        try {
+                            OutputStream os = proc.getOutputStream();
+                            if (feed != null && feed.length > 0) {
+                                os.write(feed);
+                            }
+                            os.flush();
+                            os.close();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }, "hypermotion-su-in");
+                wi.setDaemon(true);
+                wi.start();
+
+                boolean done = p.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+                if (!done) {
+                    try {
+                        p.destroyForcibly();
+                    } catch (Throwable ignored) {
+                    }
+                    return new Capture(-1, out.toByteArray(),
+                            "等待超时（" + timeoutSeconds + " 秒）—— root 管理器可能在等你点允许",
+                            su + " -c");
+                }
+                ro.join(500);
+                re.join(500);
+                int code = p.exitValue();
+                Capture c = new Capture(code, out.toByteArray(),
+                        new String(err.toByteArray(), "UTF-8"), su + " -c");
+                if (code == 0) {
+                    return c;
+                }
+                lastErr = c.error();
+            } catch (Throwable t) {
+                lastErr = t.getClass().getSimpleName()
+                        + (t.getMessage() == null ? "" : ": " + t.getMessage());
+            } finally {
+                if (p != null) {
+                    p.destroy();
+                }
+            }
+        }
+        return new Capture(-1, new byte[0], lastErr, "su");
+    }
+
+    private static void drain(InputStream in, ByteArrayOutputStream buf, int cap) {
+        try {
+            byte[] chunk = new byte[8192];
+            int n;
+            while ((n = in.read(chunk)) > 0) {
+                if (buf.size() < cap) {
+                    buf.write(chunk, 0, Math.min(n, cap - buf.size()));
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void drain(InputStream in, ByteArrayOutputStream buf) {
         try {
             byte[] chunk = new byte[2048];

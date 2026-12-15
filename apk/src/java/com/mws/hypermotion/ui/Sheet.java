@@ -158,6 +158,18 @@ final class Sheet {
         return s;
     }
 
+    /** 纯提示（只有「知道了」一个按钮），用于显示安装结果或失败原因。 */
+    static Sheet alert(Activity a, M3 m, String title, String body) {
+        final Sheet s = new Sheet(a, m);
+        s.setTitle(title);
+        s.setBody(body);
+        s.addAction("知道了", true, new Runnable() {
+            public void run() {
+            }
+        });
+        return s;
+    }
+
     /** 单选列表（代理前缀那种）。 */
     static Sheet choice(Activity a, M3 m, String title, String[] labels, int checked,
                         final M3.IntC onPick) {

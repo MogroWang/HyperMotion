@@ -64,6 +64,12 @@ public final class SettingsActivity extends Activity {
     /** 上一次「重启作用域」的完整结果（Toast 装不下，放进诊断页）。 */
     private String lastRestart;
 
+    /** 变形着色器（合成器补丁）的一键安装状态。 */
+    private TextView sfStatusView;
+    private SfPatchManager.Status sfStatus;
+    private boolean sfProbing;
+    private boolean sfBusy;
+
     /** 手感预览（循环播放打开/收起，可暂停）。 */
     private MotionPreview preview;
     private TextView previewBtn;
@@ -354,6 +360,47 @@ public final class SettingsActivity extends Activity {
         env.addView(envNote);
         col.addView(env);
         refreshEnvRows();
+
+        // ---- 变形着色器（合成器补丁）
+        col.addView(m.section("变形着色器"));
+        LinearLayout sfCard = m.card(m.surface);
+        sfCard.addView(m.gap(m.dp(6)));
+        sfStatusView = m.body("正在检测 root 与补丁状态…");
+        sfStatusView.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f);
+        sfStatusView.setPadding(0, 0, 0, m.dp(8));
+        sfStatusView.setTextIsSelectable(true);
+        sfCard.addView(sfStatusView);
+        sfCard.addView(m.button("一键安装 / 更新补丁", m.primary, m.onPrimary,
+                new View.OnClickListener() {
+                    public void onClick(View v) {
+                        startSfInstall();
+                    }
+                }));
+        sfCard.addView(m.gap(m.dp(6)));
+        LinearLayout sfRow = new LinearLayout(this);
+        sfRow.setOrientation(LinearLayout.HORIZONTAL);
+        sfRow.addView(m.action("刷新状态", new View.OnClickListener() {
+            public void onClick(View v) {
+                refreshSfStatus();
+            }
+        }), weight());
+        sfRow.addView(m.action("卸载补丁", new View.OnClickListener() {
+            public void onClick(View v) {
+                startSfUninstall();
+            }
+        }), weight());
+        sfCard.addView(sfRow);
+        TextView sfNote = m.body("补丁只替换本机固件 SurfaceFlinger 里的拉伸着色器，让窗口能画成弯曲的形状；"
+                + "没装补丁时变形不会生效。需要 root（KernelSU / SukiSU）。\n"
+                + "安装前会把原厂二进制备份到 /data/adb/hypermotion_sf/stock.bin；"
+                + "重启后生效，卸载后重启即回到原厂（不修改系统分区）。"
+                + "万一开机异常，模块自身的校验会在下次开机自动退回原厂，"
+                + "也可以进 root 管理器安全模式或删除 /data/adb/modules/hypermotion_sf 兜底。");
+        sfNote.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
+        sfNote.setPadding(0, m.dp(8), 0, m.dp(10));
+        sfCard.addView(sfNote);
+        col.addView(sfCard);
+        renderSfStatus();
 
         // ---- 演示
         col.addView(m.section("演示"));
@@ -911,10 +958,230 @@ public final class SettingsActivity extends Activity {
                         rootProbe = r;
                         rootProbing = false;
                         refreshEnvRows();
+                        // 根探测授权完成后才读补丁状态：避免一进页面同时弹多个 su 授权窗。
+                        refreshSfStatus();
                     }
                 });
             }
         }, "hypermotion-root-probe").start();
+    }
+
+    // ---------------------------------------------------------------- 变形着色器补丁
+
+    private void refreshSfStatus() {
+        if (sfBusy || sfProbing) {
+            return;
+        }
+        if (rootProbe == null) {
+            // 还没拿到 root 授权结果：等 probeEnv 回调再读。
+            renderSfStatus();
+            return;
+        }
+        sfProbing = true;
+        renderSfStatus();
+        new Thread(new Runnable() {
+            public void run() {
+                final SfPatchManager.Status st = SfPatchManager.readStatus();
+                ui.post(new Runnable() {
+                    public void run() {
+                        sfStatus = st;
+                        sfProbing = false;
+                        renderSfStatus();
+                    }
+                });
+            }
+        }, "hypermotion-sf-status").start();
+    }
+
+    private void renderSfStatus() {
+        if (sfStatusView == null) {
+            return;
+        }
+        if (sfBusy) {
+            sfStatusView.setText("正在处理，请稍候…（需要 root，root 管理器可能弹窗）");
+            return;
+        }
+        SfPatchManager.Status st = sfStatus;
+        if (st == null) {
+            sfStatusView.setText(sfProbing ? "正在检查补丁状态…" : "还没读取：点「刷新状态」。");
+            return;
+        }
+        StringBuilder b = new StringBuilder();
+        if (!st.rootOk) {
+            b.append("状态：无法读取（需要 root）\n").append(st.error);
+        } else {
+            if (st.propOn) {
+                b.append("状态：补丁在位（变形着色器已挂载）");
+            } else if (st.disabled) {
+                b.append("状态：已禁用 / 已卸载（重启后使用原厂 SurfaceFlinger）");
+            } else if (st.moduleInstalled) {
+                b.append("状态：已安装，等待重启生效");
+            } else {
+                b.append("状态：未安装（窗口变形不会生效）");
+            }
+            b.append("\n模块：").append(st.moduleInstalled
+                    ? "已安装" + (st.moduleVersion.isEmpty() ? "" : " " + st.moduleVersion)
+                    : "未安装");
+            b.append(" · 原厂备份：").append(st.backup ? "有" : "无");
+            if (st.pending) {
+                b.append("\n上次开机校验未完成：再次开机会自动退回原厂；"
+                        + "可先重启一次再重新安装。");
+            }
+            if (st.logTail.length() > 0) {
+                String[] lines = st.logTail.split("\n");
+                String last = lines.length > 0 ? lines[lines.length - 1].trim() : "";
+                if (last.length() > 120) {
+                    last = last.substring(Math.max(0, last.length() - 120));
+                }
+                if (last.length() > 0) {
+                    b.append("\n日志：").append(last);
+                }
+            }
+        }
+        sfStatusView.setText(b.toString());
+    }
+
+    private void startSfInstall() {
+        if (sfBusy) {
+            return;
+        }
+        sfBusy = true;
+        renderSfStatus();
+        final Sheet pd = Sheet.progress(this, m, "安装变形补丁");
+        pd.show();
+        final Context app = getApplicationContext();
+        new Thread(new Runnable() {
+            public void run() {
+                final SfPatchManager.Installed[] res = new SfPatchManager.Installed[1];
+                final String[] err = new String[1];
+                try {
+                    res[0] = SfPatchManager.install(app, new SfPatchManager.Progress() {
+                        public void step(final String message) {
+                            ui.post(new Runnable() {
+                                public void run() {
+                                    if (pd.showing()) {
+                                        pd.setProgressText(message);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                } catch (Throwable t) {
+                    String m0 = t.getMessage();
+                    err[0] = m0 == null || m0.length() == 0
+                            ? t.getClass().getSimpleName() : m0;
+                }
+                ui.post(new Runnable() {
+                    public void run() {
+                        sfBusy = false;
+                        if (pd.showing()) {
+                            pd.dismiss();
+                        }
+                        refreshSfStatus();
+                        if (err[0] != null) {
+                            Sheet.alert(SettingsActivity.this, m, "安装失败", err[0]).show();
+                        } else {
+                            showSfInstalled(res[0]);
+                        }
+                    }
+                });
+            }
+        }, "hypermotion-sf-install").start();
+    }
+
+    private void showSfInstalled(SfPatchManager.Installed res) {
+        if (res == null) {
+            return;
+        }
+        String body = "已写入模块：着色器偏移 0x" + Integer.toHexString(res.offset)
+                + "，容量 " + res.capacity + " 字节，新着色器 " + res.shaderBytes + " 字节。\n"
+                + "原厂 SHA-256：" + shortSha(res.stockSha256) + "\n"
+                + "补丁 SHA-256：" + shortSha(res.patchedSha256) + "\n"
+                + (res.fromBackup ? "本次用上次保存的原厂备份重新生成。\n" : "")
+                + "原厂二进制已备份到 " + SfPatchManager.BACKUP + "。\n\n"
+                + "必须重启手机才会生效（SurfaceFlinger 只在开机时挂载）。"
+                + "重启后在设置页确认状态变成「补丁在位」。";
+        Sheet.confirm(this, m, "变形补丁已安装", body, "立即重启", new Runnable() {
+            public void run() {
+                reboot();
+            }
+        }).show();
+    }
+
+    private void startSfUninstall() {
+        if (sfBusy) {
+            return;
+        }
+        Sheet.confirm(this, m, "卸载变形补丁？",
+                "将关闭 persist.hypermotion.sf 并删除模块目录 "
+                        + SfPatchManager.MODULE + "；重启后 SurfaceFlinger 回到原厂，"
+                        + "不修改系统分区。原厂备份会保留。\n\n"
+                        + "重启前当前开机里已挂载的补丁不会立刻消失。",
+                "卸载", new Runnable() {
+                    public void run() {
+                        runSfUninstall();
+                    }
+                }).show();
+    }
+
+    private void runSfUninstall() {
+        if (sfBusy) {
+            return;
+        }
+        sfBusy = true;
+        renderSfStatus();
+        final Sheet pd = Sheet.progress(this, m, "卸载变形补丁");
+        pd.show();
+        new Thread(new Runnable() {
+            public void run() {
+                final String[] err = new String[1];
+                try {
+                    SfPatchManager.uninstall(new SfPatchManager.Progress() {
+                        public void step(final String message) {
+                            ui.post(new Runnable() {
+                                public void run() {
+                                    if (pd.showing()) {
+                                        pd.setProgressText(message);
+                                    }
+                                }
+                            });
+                        }
+                    });
+                } catch (Throwable t) {
+                    String m0 = t.getMessage();
+                    err[0] = m0 == null || m0.length() == 0
+                            ? t.getClass().getSimpleName() : m0;
+                }
+                ui.post(new Runnable() {
+                    public void run() {
+                        sfBusy = false;
+                        if (pd.showing()) {
+                            pd.dismiss();
+                        }
+                        refreshSfStatus();
+                        if (err[0] != null) {
+                            Sheet.alert(SettingsActivity.this, m, "卸载失败", err[0]).show();
+                            return;
+                        }
+                        Sheet.confirm(SettingsActivity.this, m, "已卸载补丁",
+                                "模块目录已删除，属性已置 0，重启后 SurfaceFlinger 回到原厂。"
+                                        + "原厂备份仍保留在 " + SfPatchManager.BACKUP + "。",
+                                "立即重启", new Runnable() {
+                                    public void run() {
+                                        reboot();
+                                    }
+                                }).show();
+                    }
+                });
+            }
+        }, "hypermotion-sf-uninstall").start();
+    }
+
+    private static String shortSha(String sha) {
+        if (sha == null || sha.length() <= 16) {
+            return sha == null ? "" : sha;
+        }
+        return sha.substring(0, 8) + "…" + sha.substring(sha.length() - 8);
     }
 
     private void refreshEnvRows() {
