@@ -43,6 +43,47 @@ final class Env {
             "me.bmax.apatch",
     };
 
+    /**
+     * 可能与动画时序 / 桌面几何相互影响的模块：HyperCeiler（西米露）与 HyperLight。
+     *
+     * <p>只做检测与提示，不阻断、也不写「已兼容」的结论 —— 它们改的是系统动画时长、桌面布局、
+     * 手势区等；和 HyperMotion 的接管/启发式会不会打架要到真机上看日志才知道。
+     * 包名也要写进 {@code AndroidManifest.xml} 的 {@code <queries>}，否则这里看不到（同 {@link #LSPOSED}）。
+     */
+    static final String[][] COEXIST = {
+            {"com.sevtinge.hyperceiler", "HyperCeiler（西米露）"},
+            {"com.kiminonawa.HyperLight", "HyperLight"},
+    };
+
+    /** 检测到的共存模块摘要（名称 + 版本，用 · 连接）；没有返回空串。 */
+    static String coexistSummary(Context c) {
+        StringBuilder b = new StringBuilder();
+        for (String[] m : COEXIST) {
+            String version = versionOf(c, m[0]);
+            if (version == null) {
+                continue;
+            }
+            if (b.length() > 0) {
+                b.append(" · ");
+            }
+            b.append(m[1]);
+            if (version.length() > 0) {
+                b.append(' ').append(version);
+            }
+        }
+        return b.toString();
+    }
+
+    /** 包版本名；没装返回 null，装了但版本名为空返回空串。 */
+    static String versionOf(Context c, String pkg) {
+        try {
+            android.content.pm.PackageInfo pi = c.getPackageManager().getPackageInfo(pkg, 0);
+            return pi.versionName == null ? "" : pi.versionName;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     /** 一个环境项。 */
     static final class Item {
         final String title;

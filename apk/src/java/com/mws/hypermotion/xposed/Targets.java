@@ -96,9 +96,7 @@ public final class Targets {
                     "com.miui.home.launcher.Utilities"),
 
             // ---- 探针：只证明「能解析到」，不参与功能
-            new Spec("SystemUI 小窗避让", Level.PROBE,
-                    "HyperOS 3 的小窗避让算法，用来确认 SystemUI 侧也注入了",
-                    "com.android.wm.shell.multitasking.miuifreeform.MiuiFreeformModeAvoidAlgorithm"),
+            // （SystemUI 已移出作用域：它只收触摸、不写图层，不值得为它引入热路径 hook。）
     };
 
     private final Map<String, Hit> hits = new LinkedHashMap<String, Hit>();

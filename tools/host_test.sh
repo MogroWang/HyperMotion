@@ -58,4 +58,15 @@ if [ "${1:-}" != "--java" ]; then
   echo
   echo "== 4. Python 参考实现（独立重算文章里的数）=="
   python3 "$HERE/verify_motion.py"
+
+  echo
+  echo "== 5. 作用域：只注入桌面与 system_server =="
+  SCOPE_FILE="$ROOT/apk/src/resources/META-INF/xposed/scope.list"
+  SCOPE_GOT=$(grep -v '^[[:space:]]*#' "$SCOPE_FILE" | sed '/^[[:space:]]*$/d' | tr -d '\r')
+  SCOPE_WANT=$(printf 'com.miui.home\nsystem')
+  if [ "$SCOPE_GOT" != "$SCOPE_WANT" ]; then
+    echo "错误：scope.list 应为 com.miui.home + system（SystemUI 已移出，别再加回来）" >&2
+    exit 1
+  fi
+  echo "scope.list 正确（com.miui.home / system；SystemUI 已移出）"
 fi

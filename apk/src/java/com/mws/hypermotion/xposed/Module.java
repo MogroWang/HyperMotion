@@ -25,13 +25,17 @@ import com.mws.hypermotion.rt.Prefs;
  *       {@link XposedModuleInterface.ModuleLoadedParam} 里直接可读。
  * </ul>
  *
- * <h3>注入范围：桌面、SystemUI、system_server，外加桌面的子进程</h3>
+ * <h3>注入范围：桌面（含子进程）与 system_server</h3>
  *
  * <p>窗口的位置与缩放由窗口管理器在 system_server 里写事务，所以作用域必须有 {@code system}。
  * 桌面侧的最近任务常常跑在 {@code com.miui.home:recents} 这个<b>子进程</b>里 —— 1.5.x 之前
  * 代码会把所有子进程 {@code detach()} 掉，于是「手势从最近任务开始」的那条路径上一处 hook
  * 都没有，表现就是「有时有效果，有时完全没反应」。现在子进程照常注入：每个进程各有一份
  * 静态状态，互不干扰，代价只是多一次装载。
+ *
+ * <p>SystemUI 自 1.0.0-beta.8 起移出作用域：那里只收得到触摸事件、一个图层写入点都不挂，
+ * 各进程静态状态又互不相通 —— 它的触摸服务不了桌面或 system_server，只多一条热路径 hook
+ * 和与 SystemUI 美化模块的接触面。
  *
  * <h3>为什么要重试</h3>
  *

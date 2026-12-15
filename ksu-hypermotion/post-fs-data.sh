@@ -44,8 +44,19 @@ if [ $? -ne 0 ]; then
   exit 0
 fi
 
+# 挂载后立刻回读：/system/bin/surfaceflinger 的字节必须就是 patched.sha256。
+# 防止另一份模块的 bind-mount 盖在后面、或挂载点没生效时误把 persist.hypermotion.sf 置 1。
+PATCHED_SHA=$(cat "$MODDIR/patched.sha256" 2>/dev/null)
+MOUNTED_SHA=$(sha256sum "$SF" | cut -d' ' -f1)
+if [ -z "$PATCHED_SHA" ] || [ "$MOUNTED_SHA" != "$PATCHED_SHA" ]; then
+  echo "挂载后校验不一致：$MOUNTED_SHA != $PATCHED_SHA，撤销挂载并保持原厂" >> "$LOG"
+  umount "$SF" 2>>"$LOG"
+  touch "$DATA/disable"
+  exit 0
+fi
+
 chcon u:object_r:surfaceflinger_exec:s0 "$SF" 2>/dev/null
 
 touch "$DATA/pending"
 setprop persist.hypermotion.sf 1
-echo "已挂载补丁版 SurfaceFlinger" >> "$LOG"
+echo "已挂载补丁版 SurfaceFlinger（SHA $MOUNTED_SHA 核对通过）" >> "$LOG"

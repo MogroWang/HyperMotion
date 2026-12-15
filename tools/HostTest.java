@@ -873,6 +873,47 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         check("两行拟合的单行残差 < 行宽的 3%", maxErr < 0.03 * 400,
                 String.format("max=%.2f px", maxErr));
 
+        System.out.println("\n20. 接管护栏与图层选择（TakeoverPolicy / LayerPick）");
+        check("三个动画倍率都是 1× 才允许接管",
+                TakeoverPolicy.animationsNormal(1f, 1f, 1f));
+        check("开发者选项调快（0.5×）停用接管",
+                !TakeoverPolicy.animationsNormal(0.5f, 1f, 1f));
+        check("移除动画（倍率 0）停用接管",
+                !TakeoverPolicy.animationsNormal(1f, 1f, 0f));
+        check("过渡调慢（10×）停用接管",
+                !TakeoverPolicy.animationsNormal(1f, 1f, 10f));
+        check("1% 以内的浮点误差不算偏离",
+                TakeoverPolicy.animationsNormal(1.005f, 0.995f, 1.005f));
+        check("没有裁剪写入的图层保持原逻辑",
+                TakeoverPolicy.cropAllowsTakeover(false, 0f, 0f, 1080f, 2400f));
+        check("覆盖视口的裁剪允许接管",
+                TakeoverPolicy.cropAllowsTakeover(true, 1080f, 2300f, 1080f, 2400f));
+        check("小窗/分屏级别的裁剪（半屏）不接管",
+                !TakeoverPolicy.cropAllowsTakeover(true, 540f, 1100f, 1080f, 2400f));
+        check("横屏的裁剪同样按长边/短边判定",
+                TakeoverPolicy.cropAllowsTakeover(true, 2300f, 1080f, 1080f, 2400f));
+        check("裁剪尺寸未知时不接管",
+                !TakeoverPolicy.cropAllowsTakeover(true, 0f, 0f, 1080f, 2400f));
+
+        long pickNow = 1_000_000_000L;
+        LayerPick.Candidate[] cs = {
+                new LayerPick.Candidate(1L, 5, true, pickNow - 40_000_000L),
+                new LayerPick.Candidate(2L, 5, true, pickNow - 10_000_000L),
+                new LayerPick.Candidate(3L, 9, true, pickNow - 100_000_000L),
+                new LayerPick.Candidate(4L, 9, false, pickNow - 10_000_000L),
+                new LayerPick.Candidate(5L, 1, true, pickNow - 10_000_000L),
+        };
+        check("hot layer：过滤过期 / 不动 / 写入过少；同写入数选最近写过",
+                LayerPick.best(cs, cs.length, pickNow) == 1);
+        LayerPick.Candidate[] cs2 = {
+                new LayerPick.Candidate(10L, 5, true, pickNow - 10_000_000L),
+                new LayerPick.Candidate(11L, 8, true, pickNow - 50_000_000L),
+        };
+        check("hot layer：写入次数多的优先", LayerPick.best(cs2, cs2.length, pickNow) == 1);
+        check("hot layer：没有合格候选返回 -1",
+                LayerPick.best(new LayerPick.Candidate[0], 0, pickNow) == -1);
+        check("hot layer：空数组不炸", LayerPick.best(null, 0, pickNow) == -1);
+
         System.out.println();
         if (fail == 0) {
             System.out.println("全部 " + pass + " 项通过");

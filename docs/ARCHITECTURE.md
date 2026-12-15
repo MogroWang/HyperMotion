@@ -233,9 +233,9 @@ Takeover（9 行 WindowMotion）
    （`setMatrix` / `setPosition` / `setGeometry` / `setAlpha` / `setScale`），也就是在调用方
    那个事务<b>内部</b>，与它的其它修改必然同帧。API 102 的拦截链让这件事更干净：改过的参数通过
    `chain.proceed(newArgs)` 传下去，调用方复用的 `Matrix` / `float[]` 不会被就地污染。
-   同一份 hook（`xposed/TransactionHooks`）被三个作用域共用 —— 桌面、系统界面，以及
+   同一份 hook（`xposed/TransactionHooks`）被两个作用域共用 —— 桌面，以及
    **system_server**：窗口过渡的矩阵是窗口管理器在那边写的，旧版作用域里没有它，
-   模块就永远看不到那段写入。
+   模块就永远看不到那段写入。SystemUI 自 1.0.0-beta.8 起移出作用域（它只收触摸、不写图层）。
 2. **旧的表示在新的表示确认上屏后再移除** —— `MotionController.frame` 里 `pendingFinish`
    在 `listener.onFrame` 之后处理。
 3. **同一图层只用一条提交路径** —— 接管期间该图层的写入被我们统一改写，不再有第二条路径。

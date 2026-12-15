@@ -43,8 +43,6 @@ public final class Hooks {
         switch (rt.kind()) {
             case LAUNCHER:
                 return LauncherHooks.install(this, targets, loader);
-            case SYSTEM_UI:
-                return SystemUiHooks.install(this, targets, loader);
             case SYSTEM_SERVER:
                 return SystemServerHooks.install(this, loader);
             default:

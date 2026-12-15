@@ -54,7 +54,7 @@ public final class Prefs {
      * 桌面留在停止状态）。模块自己就跑在那个进程里，让它自己退出是最短的那条路。
      */
     public static final String K_RESTART = "restart_request";
-    /** 请求针对哪个包（{@code com.miui.home} / {@code com.android.systemui}）。 */
+    /** 请求针对哪个包（{@code com.miui.home}）。 */
     public static final String K_RESTART_PKG = "restart_pkg";
 
     // ---- 1.0.0：检查更新
@@ -172,7 +172,7 @@ public final class Prefs {
      *
      * <p>窗口过渡的矩阵是窗口管理器在 system_server 里写的 —— 作用域里没有 {@code system}，
      * 模块就永远看不到那段写入，这正是「开了没效果」最常见的原因。默认开；万一某个固件上
-     * 它出问题，关掉这一项即可退回只在桌面与 SystemUI 里观察。
+     * 它出问题，关掉这一项即可退回只在桌面里观察。
      */
     public boolean systemServer() {
         return bool(K_SYSTEM_SERVER, true);

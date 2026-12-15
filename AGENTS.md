@@ -59,20 +59,21 @@ apk/
       GestureProgress       手势 → 进度（绝对映射 + 增量映射 + 松手投影）
       ReleaseVersion        版本号解析与比较（检查更新用）
       LogScan               模块日志 → 「在哪个进程、哪一版、有没有写入点」（主机可测）
-      LogScan               模块日志 → 「在哪个进程、哪一版、有没有写入点」（主机可测）
+      TakeoverPolicy        接管护栏：系统动画倍率 1×、带裁剪图层覆盖视口（主机可测）
+      LayerPick             松手时挑 hot layer 的纯选择规则（主机可测）
     rt/                     运行时：观察、改写、帧驱动、设置
       WritePoints           事务写入点的分类表（含 setCrop，只观察）
       Reentry               三参 setMatrix 转发出来的调用不算第二次
       LayerWatch            观察每个图层、拟合速度、加法偏移、接管、变形
       Additive / Takeover   两条改写路径
-      MotionRuntime         注入进程里的单例；诊断、存活线程、重启请求
+      MotionRuntime         注入进程里的单例；诊断、存活线程、重启请求、动画倍率护栏
       FrameDriver           只在有活动时跑 1.2 s 的 Choreographer 回调
       TouchTrace / Sf / HLog / Prefs
     xposed/                 API 102 入口
       Module                onModuleLoaded / onPackageLoaded / onPackageReady / onSystemServerStarting
       Hooks                 唯一允许的挂载写法：先试、失败即降级
       TransactionHooks      按 WritePoints 认领全部重载（桌面与 system_server 共用）
-      LauncherHooks / SystemUiHooks / SystemServerHooks / Targets
+      LauncherHooks / SystemServerHooks / Targets
     ui/                     设置页 + 演示
       M3                    M3E 设计系统：颜色角色、滑块、开关、分段、悬浮导航
       SettingsActivity      设置 / 诊断 / 关于三页
@@ -85,7 +86,7 @@ apk/
       ModuleLog             用 root 读 logcat（不带 -t），交给 core/LogScan 解析
       Env / RootShell       环境检测（root / 框架 / 安装权限）与 su
 tools/
-  HostTest.java             主机断言（208 项）
+  HostTest.java             主机断言（222 项）
   version.py                版本解析、versionCode、发布类型、CHANGELOG 抽取
   verify_motion.py          独立重算文章里的数（46 项）
   fakes/                    假的事务类型（分类表按简单名匹配）
@@ -177,8 +178,24 @@ docs/                       架构对照、HyperOS 3 适配笔记
 
 ## 六、注入链
 
-作用域（`scope.list`）：`com.miui.home` / `com.android.systemui` / `system`。
-`system_server` 里的窗口过渡写入 **必须** 靠第三个，否则「打开应用」那段一次都看不到。
+作用域（`scope.list`）：`com.miui.home` / `system`（1.0.0-beta.8 起 SystemUI 已移出）。
+`system_server` 里的窗口过渡写入 **必须** 靠第二个，否则「打开应用」那段一次都看不到。
+SystemUI 不再注入：那里只收得到触摸、不挂任何写入点，各进程静态状态又不互通 —— 它的触摸
+服务不了桌面或 system_server，只多一条热路径 hook 与 SystemUI 美化模块的接触面。
+
+- **接管有两条护栏（`core/TakeoverPolicy`）。** 三个系统动画倍率（`Settings.Global` 的
+  窗口 / 过渡 / 动画程序）不是 1× 或为 0 时，`MotionRuntime` 自动停用接管、只留加法偏移；
+  带裁剪通道的图层裁剪没覆盖视口 85% 以上（疑似小窗 / 分屏 / PiP）时不接管。
+  读不到设置时按 1× 处理；读不到不能让接管永久关掉。
+- **`setAlpha` 不计入图层热度。** 透明度不改几何；它若计入 `recentWrites`，别的模块或自定义
+  视图写透明度会把静止图层推成松手时的 hot layer。`hottest()` 的过滤/排序在 `core/LayerPick`
+  （主机测试锁着），图层表有 128 条硬上限。
+- **共存模块只提示不阻断。** `ui/Env` 检测 HyperCeiler / HyperLight（清单 `<queries>` 里也有
+  这两个包名，漏了 `getPackageInfo` 会看不见），设置页「共存模块」只给建议文案；不要写
+  「已兼容」的结论。
+- **SF 补丁自证。** `post-fs-data.sh` 挂载后回读 `/system/bin/surfaceflinger` 的 SHA，
+  `service.sh` 再校验 `/proc/<pid>/exe` 的 SHA；失配就写 `disable` 并清
+  `persist.hypermotion.sf`。只看属性不算数 —— 别的模块的 bind-mount 可能盖在后面。
 
 - **子进程也要注入。** 桌面的最近任务常在 `com.miui.home:recents`；旧版把子进程
   `detach()` 掉，于是从最近任务开始的手势完全没有 hook。每个进程各有一份静态状态，互不影响。
@@ -297,7 +314,7 @@ docs/                       架构对照、HyperOS 3 适配笔记
 ## 八、测试与构建
 
 ```sh
-./tools/host_test.sh          # Java 208 项 + Python 46 项 + 版本号 6 组
+./tools/host_test.sh          # Java 222 项 + Python 46 项 + 版本号 6 组 + 作用域检查
 ./apk/build.sh                # 出包（调试签名，指纹会核对）
 ./apk/build.sh --version      # 只打印「版本名 versionCode」，CI 与测试用它核对
 python3 tools/version.py selftest

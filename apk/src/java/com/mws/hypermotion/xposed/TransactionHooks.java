@@ -321,24 +321,34 @@ final class TransactionHooks {
                 // 有些过渡把位置/缩放写在源裁剪与目标帧上。以前这条路径只观察，等于
                 // 「看得到、不接管」；目标帧是父坐标里的矩形，量纲与位置一致，所以加法偏移
                 // 可以直接落在它上面（见 LayerWatch.patchGeometry）。源裁剪不动。
+                // 与其它写入点一样走 Reentry：若这个方法内部再转发到 setCrop 等被认领的方法，
+                // 内层原样放行，避免同一帧同一事务里偏移被叠加两次。
                 return new Hooks.Body() {
                     public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                        SurfaceControl sc = (SurfaceControl) chain.getArg(0);
-                        if (sc == null) {
+                        if (Reentry.inside()) {
                             return chain.proceed();
                         }
-                        long id = Sf.layerId(sc);
-                        long real = System.nanoTime();
-                        android.graphics.Rect src = (android.graphics.Rect) chain.getArg(1);
-                        android.graphics.Rect dst = (android.graphics.Rect) chain.getArg(2);
-                        watch.onGeometry(id, src, dst, real);
-                        target.set(id, sc, chain.getThisObject());
-                        android.graphics.Rect moved = watch.patchGeometry(target, dst);
-                        afterWrite(rt, watch, real);
-                        if (moved == null) {
-                            return chain.proceed();
+                        Reentry.enter();
+                        try {
+                            SurfaceControl sc = (SurfaceControl) chain.getArg(0);
+                            if (sc == null) {
+                                return chain.proceed();
+                            }
+                            long id = Sf.layerId(sc);
+                            long real = System.nanoTime();
+                            android.graphics.Rect src = (android.graphics.Rect) chain.getArg(1);
+                            android.graphics.Rect dst = (android.graphics.Rect) chain.getArg(2);
+                            watch.onGeometry(id, src, dst, real);
+                            target.set(id, sc, chain.getThisObject());
+                            android.graphics.Rect moved = watch.patchGeometry(target, dst);
+                            afterWrite(rt, watch, real);
+                            if (moved == null) {
+                                return chain.proceed();
+                            }
+                            return chain.proceed(new Object[]{sc, src, moved, chain.getArg(3)});
+                        } finally {
+                            Reentry.exit();
                         }
-                        return chain.proceed(new Object[]{sc, src, moved, chain.getArg(3)});
                     }
                 };
 
@@ -346,24 +356,33 @@ final class TransactionHooks {
                 // 裁剪以前只观察。HyperOS 的窗口过渡大量走它（真机日志：crop 785 次、
                 // 矩阵 0 次），而这条通道上的图层没有任何 setPosition —— 不在这里施加偏移，
                 // 就永远「写入几千次、画面纹丝不动」。偏移是衰减的误差项，不会把画面挪走。
+                // 同样走 Reentry，挡住内部转发或其它路径的重复进入。
                 return new Hooks.Body() {
                     public Object intercept(XposedInterface.Chain chain) throws Throwable {
-                        SurfaceControl sc = (SurfaceControl) chain.getArg(0);
-                        if (sc == null) {
+                        if (Reentry.inside()) {
                             return chain.proceed();
                         }
-                        long id = Sf.layerId(sc);
-                        long real = System.nanoTime();
-                        android.graphics.Rect crop =
-                                (android.graphics.Rect) chain.getArg(1);
-                        watch.onCrop(id, crop, real);
-                        target.set(id, sc, chain.getThisObject());
-                        android.graphics.Rect moved = watch.patchCrop(target, crop);
-                        afterWrite(rt, watch, real);
-                        if (moved == null) {
-                            return chain.proceed();
+                        Reentry.enter();
+                        try {
+                            SurfaceControl sc = (SurfaceControl) chain.getArg(0);
+                            if (sc == null) {
+                                return chain.proceed();
+                            }
+                            long id = Sf.layerId(sc);
+                            long real = System.nanoTime();
+                            android.graphics.Rect crop =
+                                    (android.graphics.Rect) chain.getArg(1);
+                            watch.onCrop(id, crop, real);
+                            target.set(id, sc, chain.getThisObject());
+                            android.graphics.Rect moved = watch.patchCrop(target, crop);
+                            afterWrite(rt, watch, real);
+                            if (moved == null) {
+                                return chain.proceed();
+                            }
+                            return chain.proceed(new Object[]{sc, moved});
+                        } finally {
+                            Reentry.exit();
                         }
-                        return chain.proceed(new Object[]{sc, moved});
                     }
                 };
 

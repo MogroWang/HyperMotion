@@ -8,6 +8,7 @@ import java.lang.reflect.Method;
 
 import com.mws.hypermotion.core.MotionClock;
 import com.mws.hypermotion.core.MotionSpec;
+import com.mws.hypermotion.core.TakeoverPolicy;
 
 /**
  * 注入进程里的单例：把观察者、时钟与驱动接在一起。
@@ -20,7 +21,6 @@ public final class MotionRuntime {
 
     public enum Kind {
         LAUNCHER("com.miui.home"),
-        SYSTEM_UI("com.android.systemui"),
         /** 窗口管理器在这里写窗口过渡的矩阵 —— 不注入它就看不到「打开应用」那段写入。 */
         SYSTEM_SERVER("system");
 
@@ -94,6 +94,13 @@ public final class MotionRuntime {
     private long lastPrefsRead;
     private boolean lastEnabled;
 
+    /** 系统动画倍率（窗口 / 过渡 / 动画程序）。偏离 1× 时停用接管，只留加法偏移。 */
+    private float animScale = 1f;
+    private float windowScale = 1f;
+    private float transitionScale = 1f;
+    private boolean animScalesNormal = true;
+    private boolean animScalesLogged;
+
     private MotionRuntime(Kind kind, SharedPreferences remote) {
         this.kind = kind;
         this.prefs = Prefs.remote(remote);
@@ -108,12 +115,14 @@ public final class MotionRuntime {
 
         boolean on = prefs.enabled();
         this.lastEnabled = on;
+        refreshAnimationScales();
         this.layerWatch.setPrefs(prefs);
         this.layerWatch.setSpec(spec);
         this.layerWatch.setViewport(viewportW, viewportH, cornerPx);
         // 总开关关掉时仍然装 hook，但只旁路：诊断页照常有心跳，改写一处都不做。
         this.layerWatch.setAdditive(on && prefs.additive());
-        this.layerWatch.setTakeover(on && prefs.takeover());
+        // 系统动画倍率不是 1× 时停用接管：时间轴与接管弹簧对不上（见 TakeoverPolicy）。
+        this.layerWatch.setTakeover(on && prefs.takeover() && animScalesNormal);
         // 变形只在打过补丁的合成器上写：原厂合成器会把那串参数当成过滚动拉伸，形状会走样。
         this.layerWatch.setGenie(on && prefs.genie() && patchedCompositor);
         HLog.setVerbose(prefs.verbose());
@@ -279,7 +288,7 @@ public final class MotionRuntime {
     }
 
     public boolean takeoverOn() {
-        return prefs.enabled() && prefs.takeover();
+        return prefs.enabled() && prefs.takeover() && animScalesNormal;
     }
 
     public boolean genieOn() {
@@ -399,10 +408,91 @@ public final class MotionRuntime {
     private void applyPrefs() {
         boolean on = prefs.enabled();
         lastEnabled = on;
+        refreshAnimationScales();
         layerWatch.setAdditive(on && prefs.additive());
-        layerWatch.setTakeover(on && prefs.takeover());
+        layerWatch.setTakeover(on && prefs.takeover() && animScalesNormal);
         layerWatch.setGenie(on && prefs.genie() && patchedCompositor);
         HLog.setVerbose(prefs.verbose());
+    }
+
+    /**
+     * 读系统动画倍率。读不到时按 1× 处理（不能因为读不到设置就把功能关掉）。
+     *
+     * <p>开发者选项把倍率调成 0.5× / 10×，或无障碍「移除动画」把倍率置 0 时，系统 transition 的
+     * 结束时刻与接管弹簧不再一致：接管先结束会被系统曲线拉回去，系统先结束会把接管截断。
+     * 所以只要偏离 1×，就只保留加法偏移、停用接管。
+     */
+    private void refreshAnimationScales() {
+        // system_server 启动早期 SettingsProvider 还没就绪：这时读 ContentResolver 可能阻塞
+        // 主线程，所以只认 boot_completed 之后的读数；之前按 1× 处理（保持原行为，不做改写）。
+        if (!"1".equals(readProp("sys.boot_completed", "0"))) {
+            animScalesNormal = true;
+            return;
+        }
+        boolean before = animScalesNormal;
+        try {
+            android.content.ContentResolver cr = contentResolver();
+            if (cr == null) {
+                animScalesNormal = true;
+                return;
+            }
+            animScale = android.provider.Settings.Global.getFloat(cr,
+                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+            windowScale = android.provider.Settings.Global.getFloat(cr,
+                    android.provider.Settings.Global.WINDOW_ANIMATION_SCALE, 1f);
+            transitionScale = android.provider.Settings.Global.getFloat(cr,
+                    android.provider.Settings.Global.TRANSITION_ANIMATION_SCALE, 1f);
+            animScalesNormal = TakeoverPolicy.animationsNormal(
+                    animScale, windowScale, transitionScale);
+        } catch (Throwable t) {
+            // 失败即按 1× 处理：保守地保持原有行为，不让一次异常把接管永久关掉。
+            animScalesNormal = true;
+        }
+        if (animScalesNormal != before || !animScalesLogged) {
+            animScalesLogged = true;
+            if (animScalesNormal) {
+                HLog.i(String.format("系统动画倍率 %.2f/%.2f/%.2f，接管可用",
+                        animScale, windowScale, transitionScale));
+            } else {
+                HLog.w(String.format("系统动画倍率 %.2f/%.2f/%.2f 不是 1×，已停用接管，"
+                        + "只保留加法偏移；调回 1× 后自动恢复", animScale, windowScale,
+                        transitionScale));
+            }
+        }
+    }
+
+    /** 取当前进程的 ContentResolver（桌面走 Application，system_server 走 system context）。 */
+    private static android.content.ContentResolver contentResolver() {
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object thread = at.getMethod("currentActivityThread").invoke(null);
+            if (thread == null) {
+                return null;
+            }
+            Object context = null;
+            try {
+                context = at.getMethod("getApplication").invoke(thread);
+            } catch (Throwable ignored) {
+            }
+            if (!(context instanceof android.content.Context)) {
+                try {
+                    context = at.getMethod("getSystemContext").invoke(thread);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (context instanceof android.content.Context) {
+                return ((android.content.Context) context).getContentResolver();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** 诊断用的一行：当前系统动画倍率与接管是否被它挡住。 */
+    private String animationSummary() {
+        return String.format("系统动画倍率 %.2f/%.2f/%.2f（%s）",
+                animScale, windowScale, transitionScale,
+                animScalesNormal ? "接管可用" : "已停用接管");
     }
 
     /** 事务写入点的认领情况（诊断用）。 */
@@ -488,7 +578,8 @@ public final class MotionRuntime {
                 .append(degraded ? "（已降级：" + degradedReason + "）" : "")
                 .append("｜setMatrix ").append(Sf.hasSetMatrix() ? "可用" : "不可用")
                 .append("｜stretch ").append(Sf.hasStretchEffect() ? "可用" : "不可用")
-                .append("｜合成器补丁 ").append(patchedCompositor ? "在位" : "未检测到");
+                .append("｜合成器补丁 ").append(patchedCompositor ? "在位" : "未检测到")
+                .append('\n').append(animationSummary());
         return b.toString();
     }
 

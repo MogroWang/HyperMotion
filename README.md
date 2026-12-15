@@ -30,17 +30,20 @@
 
 1. 从 [Releases](https://github.com/MogroWang/HyperMotion/releases) 下载 `HyperMotion.apk`，直接覆盖安装。
    **签名固定**，升级不用卸载。
-2. 在模块管理器里启用，勾选三个作用域：
+2. 在模块管理器里启用，勾选两个作用域：
 
    | 作用域 | 显示名 | 说明 |
    |---|---|---|
-   | `com.miui.home` | 系统桌面 | 手势、图标、桌面缩放 |
-   | `com.android.systemui` | 系统界面 | 触摸时间戳 |
+   | `com.miui.home` | 系统桌面 | 手势、图标、桌面缩放（含 `:recents` 子进程） |
    | `system` | 系统框架 | 窗口过渡的矩阵在这里写，必需 |
 
-3. 打开 HyperMotion，点「重启作用域」。桌面与系统界面会重启一次，屏幕黑一两秒。
+   > 1.0.0-beta.8 起 **SystemUI 已移出作用域**：那边只收触摸、不写图层，留着只多一条热路径
+   > hook 和与 SystemUI 美化模块的接触面。从旧版升级请在模块管理器里取消勾选 `com.android.systemui`。
+
+3. 打开 HyperMotion，点「重启作用域」。桌面会重启一次，屏幕黑一两秒。
    `system` 那部分要重启手机才生效。
-4. 回到设置页看「运行环境」：root、模块管理器、安装权限三项都应是绿点。
+4. 回到设置页看「运行环境」：root、模块管理器、安装权限三项都应是绿点；
+   「共存模块」一行会列出检测到的 HyperCeiler / HyperLight（只提示，不阻断）。
 
 > 没有 root 就没有注入；App 会把原因写出来，并给出去授权的入口。
 
@@ -93,6 +96,23 @@
 ```
 
 版本号只有一个来源：`apk/version.properties`。CI 按它决定发预发布还是正式版。
+
+## 兼容性（未真机验证的注意事项）
+
+- **HyperCeiler（西米露）/ HyperLight**：都用 libxposed API 101/102，可在 LSPosed 2.x / Vector
+  中与 HyperMotion 同时启用。目前没有发现与 HyperMotion 相同的 hook 点；但 HyperCeiler 的
+  「最近任务 / 标题动画速度」会改系统过渡弹簧，HyperLight 的桌面布局 / 最近任务 / 模糊改动
+  会改变图层写入形态 —— 两者都可能与接管时序、hot layer 启发式相互影响。设置页「共存模块」
+  只做提示；出现回弹或错位时先关「接管打开动画」，或关掉对应模块的动画时长项。
+  （HyperLight 在 HyperOS 3 上请用 1.1.7 分支；1.2.x 只面向 HyperOS 4。）
+- **系统动画倍率 / 小窗与分屏**：三个动画倍率（开发者选项或无障碍「移除动画」）不是 1× 时，
+  模块**自动停用接管**、只保留加法偏移；带裁剪通道的图层若裁剪没有覆盖视口 85% 以上
+  （疑似小窗 / 分屏 / PiP）同样不接管。
+- **官改 / 替换版系统界面或桌面（如 HyperOS Launcher Mod）**：未适配。它们会重写过渡实现，
+  模块的 ROM 无关假设不成立，不建议默认启用接管。
+- **SurfaceFlinger 补丁**会替换原厂过滚动拉伸着色器：`uDistanceStretchedX >= 0` 的帧直接
+  输出原内容，**原有的列表过滚动拉伸效果会消失**（换取逐图层 genie 变形）；挂载后与开机后
+  各校验一次哈希，失配自动退回原厂。与其它修改 surfaceflinger 的模块互斥。
 
 ## 边界
 

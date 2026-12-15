@@ -3,7 +3,9 @@ package com.mws.hypermotion.rt;
 import android.graphics.Matrix;
 import android.view.SurfaceControl;
 
+import com.mws.hypermotion.core.LayerPick;
 import com.mws.hypermotion.core.MotionSpec;
+import com.mws.hypermotion.core.TakeoverPolicy;
 import com.mws.hypermotion.core.VelocityFit;
 
 import java.util.ArrayList;
@@ -40,6 +42,9 @@ import java.util.Map;
  * {@link Additive#isFor} / {@link Takeover#isFor} 不匹配就原样放行。
  */
 public final class LayerWatch {
+
+    /** 图层表上限：system_server 里图层生灭不断，给表一个硬上限，防止被异常场景撑大。 */
+    private static final int MAX_TRACKS = 128;
 
     /** 一段等待「新曲线第一个值」的延迟起跳。 */
     private static final class Pending {
@@ -185,6 +190,9 @@ public final class LayerWatch {
     }
 
     public void setTakeover(boolean on) {
+        if (!on && takeover.active()) {
+            takeover.end("接管已关闭");
+        }
         this.takeoverOn = on;
     }
 
@@ -426,8 +434,9 @@ public final class LayerWatch {
         t.alpha = a;
         t.hasWrite = true;
         t.lastWriteReal = real;
+        // 透明度不改几何，不计入「热度」（recentWrites）：否则别的模块/自定义视图对透明度的
+        // 频繁写入会把一个静止图层推成松手时的 hot layer，把偏移施加到错误的图层上。
         t.writesInFrame++;
-        bumpRecent(t, real);
     }
 
     /**
@@ -472,6 +481,21 @@ public final class LayerWatch {
     private Track track(long id, long real) {
         Track t = tracks.get(id);
         if (t == null) {
+            if (tracks.size() >= MAX_TRACKS) {
+                // 淘汰最久没写过的那条。并发容器上遍历是安全的；淘汰错了最多丢一条陈旧记录。
+                long oldestId = 0L;
+                long oldestWrite = Long.MAX_VALUE;
+                for (Map.Entry<Long, Track> e : tracks.entrySet()) {
+                    long w = e.getValue().lastWriteReal;
+                    if (w < oldestWrite) {
+                        oldestWrite = w;
+                        oldestId = e.getKey();
+                    }
+                }
+                if (oldestId != 0L) {
+                    tracks.remove(oldestId);
+                }
+            }
             t = new Track();
             t.id = id;
             t.recentWindowStart = real;
@@ -760,8 +784,8 @@ public final class LayerWatch {
                 hot.id, vx, vy, vs, hot.scale,
                 pending.valid ? "等下一帧" : "速度太小，不介入"));
 
-        // 接管：打开应用时缩放朝 1 变化、终点已知（全屏）。
-        if (takeoverOn && vs > 0.02 && hot.scale < 0.995f) {
+        // 接管：打开应用时缩放朝 1 变化、终点已知（全屏）。裁剪小于视口的不接管（疑似小窗/分屏）。
+        if (takeoverOn && vs > 0.02 && hot.scale < 0.995f && cropAllowsTakeover(hot)) {
             beginTakeover(hot.id, hot.scale, hot.x, hot.y, vs, vx, vy, tau);
             pending.valid = false;
         }
@@ -819,9 +843,23 @@ public final class LayerWatch {
         if (vs <= 0.05) {
             return;
         }
+        if (!cropAllowsTakeover(t)) {
+            // 有裁剪写入、但裁剪明显小于视口：端点只可能是小窗/分屏/PiP，不接管。
+            // 加一点日志（verbose）方便排查「为什么这次没接管」。
+            HLog.v(String.format("跳过接管：裁剪 %.0fx%.0f 小于视口 %.0fx%.0f（可能是小窗/分屏）",
+                    t.cropR - t.cropL, t.cropB - t.cropT, viewportW, viewportH));
+            t.upStreak = 0;
+            return;
+        }
         beginTakeover(t.id, t.scale, t.x, t.y, vs, t.vx(), t.vy(), tau);
         t.upStreak = 0;
         HLog.i("检测到打开过渡，开始接管（点图标也会走到这里）");
+    }
+
+    /** 带裁剪通道的图层：裁剪覆盖视口的大部才允许接管（规则在 core/TakeoverPolicy）。 */
+    private boolean cropAllowsTakeover(Track t) {
+        return TakeoverPolicy.cropAllowsTakeover(t.hasCrop,
+                t.cropR - t.cropL, t.cropB - t.cropT, viewportW, viewportH);
     }
 
     /** 新曲线的第一个值到了：算出它的初速度，确定 Δv，起跳。 */
@@ -883,31 +921,30 @@ public final class LayerWatch {
 
     /**
      * 「正在动的那一个图层」：最近 100 ms 内写入最多、并且确实在变形或位移的那个。
-     * 不猜类名，只看写入行为。
+     * 不猜类名，只看写入行为；选择规则抽在 {@link LayerPick}，主机可测。
      */
     private Track hottest(long real) {
-        Track best = null;
-        int bestWrites = 0;
         recycleStale(real);
+        int n = tracks.size();
+        if (n == 0) {
+            return null;
+        }
+        LayerPick.Candidate[] candidates = new LayerPick.Candidate[n];
+        Track[] byIndex = new Track[n];
+        int i = 0;
         for (Track t : tracks.values()) {
             // 只有「刚刚写过」的才算：之前的 bug 是这个字段从没被赋值，
             // 于是所有图层都被判为过期，松手时永远找不到目标。
-            if (real - t.lastWriteReal > 60_000_000L) {
-                continue;
-            }
             boolean moving = Math.abs(t.scale - 1f) > 0.004f
                     || Math.abs(t.x) > 2f || Math.abs(t.y) > 2f
-                    || (t.hasCrop && (t.cropR - t.cropL) < t.cropWidth0 - 4f
-                    || t.cropT > t.cropTop0 + 4f);
-            if (!moving) {
-                continue;
-            }
-            if (t.recentWrites > bestWrites) {
-                bestWrites = t.recentWrites;
-                best = t;
-            }
+                    || (t.hasCrop && ((t.cropR - t.cropL) < t.cropWidth0 - 4f
+                    || t.cropT > t.cropTop0 + 4f));
+            candidates[i] = new LayerPick.Candidate(t.id, t.recentWrites, moving, t.lastWriteReal);
+            byIndex[i] = t;
+            i++;
         }
-        return bestWrites >= 2 ? best : null;
+        int best = LayerPick.best(candidates, i, real);
+        return best < 0 ? null : byIndex[best];
     }
 
     /**

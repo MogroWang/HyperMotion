@@ -59,6 +59,7 @@ public final class SettingsActivity extends Activity {
     private EnvRow rootRow;
     private EnvRow lsposedRow;
     private EnvRow installRow;
+    private EnvRow coexistRow;
 
     /** 上一次「重启作用域」的完整结果（Toast 装不下，放进诊断页）。 */
     private String lastRestart;
@@ -339,6 +340,14 @@ public final class SettingsActivity extends Activity {
             }
         });
         env.addView(installRow.box);
+        env.addView(m.divider());
+        coexistRow = envRow("共存模块", "刷新");
+        coexistRow.action.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                refreshEnvRows();
+            }
+        });
+        env.addView(coexistRow.box);
         TextView envNote = m.body("改了作用域要重启对应进程；system_server 只能重启手机。");
         envNote.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
         envNote.setPadding(0, m.dp(8), 0, m.dp(10));
@@ -466,13 +475,13 @@ public final class SettingsActivity extends Activity {
         col.addView(m.section("生效"));
         LinearLayout apply = m.card(m.surfaceHigh);
         apply.addView(m.gap(m.dp(6)));
-        apply.addView(m.button("重启作用域（桌面 + 系统界面）", m.primary, m.onPrimary,
+        apply.addView(m.button("重启作用域（桌面）", m.primary, m.onPrimary,
                 new View.OnClickListener() {
                     public void onClick(View v) {
                         confirmRestart();
                     }
                 }));
-        TextView note = m.body("只重启桌面与系统界面。system_server 里的那部分（窗口过渡）要重启手机才生效。");
+        TextView note = m.body("只重启桌面。system_server 里的那部分（窗口过渡）要重启手机才生效。");
         note.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
         note.setPadding(0, m.dp(8), 0, m.dp(10));
         apply.addView(note);
@@ -521,7 +530,8 @@ public final class SettingsActivity extends Activity {
                     }
                 }));
         body.addView(m.divider());
-        body.addView(m.row("接管打开动画", "用弹簧直接驱动图层矩阵，终点取全屏。Δv≈0 的 ROM 上只有它看得出变化",
+        body.addView(m.row("接管打开动画", "用弹簧直接驱动图层矩阵，终点取全屏。Δv≈0 的 ROM 上只有它看得出变化；"
+                        + "系统动画倍率非 1×、或裁剪小于视口（疑似小窗/分屏）时会自动不接管",
                 bool(Prefs.K_TAKEOVER, true), new M3.Compound() {
                     public void onChanged(boolean v) {
                         wBool(Prefs.K_TAKEOVER, v);
@@ -650,7 +660,7 @@ public final class SettingsActivity extends Activity {
      * 重启手机。
      *
      * <p>为什么需要它：模块的 dex 是「进程启动时」装进去的，App 升级不会换掉已经在跑的进程。
-     * 桌面与 SystemUI 可以靠「重启作用域」杀掉重来，<b>system_server 不能</b> —— 它只能靠重启
+     * 桌面可以靠「重启作用域」杀掉重来，<b>system_server 不能</b> —— 它只能靠重启
      * 整机。诊断里那句「system_server 还是旧版」对应的就是这个按钮。
      */
     private void confirmReboot() {
@@ -658,7 +668,7 @@ public final class SettingsActivity extends Activity {
         // 误触一次就是几十秒黑屏，值一次额外的点击。
         Sheet.confirm(this, m, "重启手机？",
                 "会让 system_server 也换上当前这一版模块代码。"
-                        + "桌面与 SystemUI 也会在这次重启里重新装入。",
+                        + "桌面也会在这次重启里重新装入。",
                 "继续", new Runnable() {
                     public void run() {
                         confirmRebootAgain();
@@ -926,6 +936,18 @@ public final class SettingsActivity extends Activity {
             boolean install = Env.canInstall(this);
             setEnv(installRow, install, install ? "已允许" : "未允许：检查更新后用得到");
         }
+        if (coexistRow != null) {
+            String found = Env.coexistSummary(this);
+            if (found.length() == 0) {
+                setEnv(coexistRow, true, "未检测到 HyperCeiler / HyperLight");
+            } else {
+                // 只提示，不阻断；也不声称「已兼容」。真机日志才是判据。
+                setEnv(coexistRow, false, "检测到 " + found
+                        + "：可能与过渡时序或桌面布局相互影响。"
+                        + "若出现过渡回弹或错位，先关掉「接管打开动画」，或关掉对应模块的动画时长项。"
+                        + "此处只提示，不阻断。");
+            }
+        }
         if (rootProbe != null && !rootProbe.ok()) {
             rootRow.detail.setText(rootProbe.classification()
                     + (rootProbe.trail.length() > 0
@@ -951,7 +973,7 @@ public final class SettingsActivity extends Activity {
         }
         String seen = fw != null && fw.present() ? fw.describe() : "";
 
-        // 1) 日志里有模块输出 = 注入成立。主进程（桌面 / SystemUI）与 system_server 分开报告，
+        // 1) 日志里有模块输出 = 注入成立。主进程（桌面）与 system_server 分开报告，
         //    否则「system_server 还在跑旧版」会和「桌面已经注入 beta.3」拼成一句自相矛盾的话。
         if (log.ok && log.scan.any) {
             ModuleLog.View p = log.primary();
@@ -1211,9 +1233,8 @@ public final class SettingsActivity extends Activity {
     // ---------------------------------------------------------------- 重启作用域
 
     private void confirmRestart() {
-        String msg = "会依次重启：\n"
-                + "· 系统桌面 com.miui.home\n"
-                + "· 系统界面 com.android.systemui\n\n"
+        String msg = "会重启：\n"
+                + "· 系统桌面 com.miui.home（含最近任务子进程）\n\n"
                 + "屏幕会黑一两秒，正在进行的操作会中断。\n\n"
                 + "system_server 里的那部分（窗口过渡）要重启手机才生效。";
         String root = rootLine();
@@ -1246,7 +1267,7 @@ public final class SettingsActivity extends Activity {
                 StringBuilder msg = new StringBuilder();
                 boolean anyFailed = false;
                 boolean askedSelf = false;
-                for (String pkg : new String[]{"com.miui.home", "com.android.systemui"}) {
+                for (String pkg : new String[]{"com.miui.home"}) {
                     RootShell.Result r = RootShell.restartProcess(pkg);
                     msg.append(shortName(pkg)).append('：');
                     if (r.ok()) {
@@ -1328,8 +1349,7 @@ public final class SettingsActivity extends Activity {
                 return "拿不到 ActivityManager";
             }
             am.killBackgroundProcesses("com.miui.home");
-            am.killBackgroundProcesses("com.android.systemui");
-            return "已尝试结束后台进程（桌面可能已重启，系统界面通常需要 root）";
+            return "已尝试结束后台进程（桌面可能已重启）";
         } catch (Throwable t) {
             return "结束后台进程也失败了：" + t.getClass().getSimpleName();
         }

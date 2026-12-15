@@ -29,6 +29,9 @@
         <package android:name="com.topjohnwu.magisk" />
         <package android:name="me.weishu.kernelsu" />
         <package android:name="me.bmax.apatch" />
+        <!-- 共存检测：只用于提示可能与动画时序/桌面几何相互影响的模块，不阻断 -->
+        <package android:name="com.sevtinge.hyperceiler" />
+        <package android:name="com.kiminonawa.HyperLight" />
     </queries>
 
     <application

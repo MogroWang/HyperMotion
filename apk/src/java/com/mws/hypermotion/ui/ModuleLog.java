@@ -21,10 +21,11 @@ import java.util.List;
  * 「没有任何进程加载模块」。
  *
  * <h3>为什么按 pid 分开</h3>
- * 设备的日志里通常同时有三个进程：桌面（刚装的那一版）、SystemUI、以及开机时装进去的
- * system_server。App 升级不会换掉已经在跑的进程，所以 system_server 往往还是旧版 —— 它会一直
- * 刷「存活写不进去」。把所有行揉成一句，就会得到「pid 2606（system_server），模块版本
- * v1.0.0-beta.3」这种自相矛盾的结论。这里按 {@link LogScan.Proc} 分组，各自报告版本与存活。
+ * 设备的日志里通常同时有两个进程：桌面（刚装的那一版）与开机时装进去的 system_server
+ * （SystemUI 自 1.0.0-beta.8 起不在作用域内）。App 升级不会换掉已经在跑的进程，所以
+ * system_server 往往还是旧版 —— 它会一直刷「存活写不进去」。把所有行揉成一句，就会得到
+ * 「pid 2606（system_server），模块版本 v1.0.0-beta.3」这种自相矛盾的结论。这里按
+ * {@link LogScan.Proc} 分组，各自报告版本与存活。
  *
  * <p>解析在 {@link LogScan}：纯字符串处理、不碰 Android，主机测试能锁住（模拟器装不出真日志）。
  */
@@ -85,7 +86,7 @@ final class ModuleLog {
             return scan.lines.size();
         }
 
-        /** 装了模块、且不是 system_server 的那个进程（桌面 / SystemUI）。没有就退到任意一个。 */
+        /** 装了模块、且不是 system_server 的那个进程（桌面）。没有就退到任意一个。 */
         View primary() {
             View fallback = null;
             for (View v : procs) {

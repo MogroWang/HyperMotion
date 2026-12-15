@@ -214,7 +214,7 @@ public final class RootShell {
      * 重启一个进程：找到它的 pid 再杀掉，让系统自己把它拉回来。
      *
      * <p>不用 {@code am force-stop} 作为首选 —— 被 force-stop 的桌面不会自动重启，
-     * 用户会看到一个没有桌面的屏幕。杀进程是「崩溃」，ActivityManager 会把桌面与 SystemUI 拉回来。
+     * 用户会看到一个没有桌面的屏幕。杀进程是「崩溃」，ActivityManager 会把桌面拉回来。
      *
      * @return 成功（含「本来就没在运行」）时 {@link Result#ok()} 为真
      */

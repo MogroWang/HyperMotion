@@ -68,22 +68,32 @@ com.miui.home.common.utils.AnimUtils / com.miui.home.launcher.Utilities
 API 102 里，system_server 的正确写法是**虚拟包名 `system`**，不是 `android`
 （`android` 只覆盖它那些 `android:process=":ui"` 的组件）。
 
-**现在 `scope.list` 是三个包：**
+**现在 `scope.list` 是两个包（1.0.0-beta.8 起）：**
 
 ```
 com.miui.home
-com.android.systemui
 system
 ```
 
 `system` 是必需的：窗口过渡的矩阵是窗口管理器在 system_server 里写的，1.2.x 只勾前两个，
 那段写入模块永远看不到 —— 「开了没效果」最常见的原因就是它。入口是
-`Module.onSystemServerStarting`（API 102），装的是 `SystemServerHooks`：**只挂事务那四个方法
-（`setMatrix` / `setPosition` / `setGeometry` / `setAlpha`），不碰触摸、不引用任何 ROM 私有类**，
+`Module.onSystemServerStarting`（API 102），装的是 `SystemServerHooks`：**只挂 `TransactionHooks`
+认领的事务写入点（`WritePoints` 分类表），不碰触摸、不引用任何 ROM 私有类**，
 和桌面那份共用 `xposed/TransactionHooks`。那边出问题只能重启整机，所以设置页的高级设置里
 留了「注入 system_server」的单独开关。
 
-子进程（如 `com.miui.home:recents`）不会被注入 —— `staticScope=true`，用户也不该在范围外启用它。
+**SystemUI 已移出作用域。** 它进程里原先只挂了 `View.dispatchTouchEvent` 收触摸、返回 0 个写入点；
+每个进程各有一份静态状态，SystemUI 收到的触摸服务不了桌面或 system_server，只多一条热路径
+hook 和与 SystemUI 美化模块（HyperCeiler / HyperLight / 控制中心主题等）的接触面。升级后
+请在模块管理器里确认只勾上面两个。
+
+**接管的两条护栏（`core/TakeoverPolicy`）**：三个系统动画倍率（窗口 / 过渡 / 动画程序）不是
+1×（含无障碍「移除动画」置 0）时，`MotionRuntime` 自动停用接管、只留加法偏移；带裁剪通道的
+图层裁剪没有覆盖视口 85% 以上（疑似小窗 / 分屏 / PiP）时不接管。诊断里会打印当前倍率与
+「接管可用 / 已停用接管」。
+
+子进程（如 `com.miui.home:recents`）照常注入：每个进程各有一份静态状态，互不影响；
+`staticScope=true`，用户不要手动加范围外的包。
 
 ## 五、拿到新固件时的排查顺序
 
@@ -136,7 +146,7 @@ adb pull /data/local/tmp/gfx.trace
 | `装入 com.miui.home（HyperOS …，总开关 开，…）` | 框架把模块注入了主进程 | 作用域没勾对 / 没重启桌面 / 框架不支持 API 102 |
 | `system_server 已注入：Android 36` + `装入 system（…）` | system_server 那份装上了 | 作用域里没勾 `system`，或勾了没重启手机 |
 | `事务写入点：认出 N 个：…；挂上 M 个` | 按重载逐个挂，`setMatrix` 的三个重载 + `setScale` + position/alpha/geometry/crop | M < N 说明有写入点没挂上；N = 0 说明这个固件的 `Transaction` 上没有这些方法 |
-| `检测到打开过渡，开始接管` | 接管真的开始了（点图标也会走到这里） | 判据没满足：缩放要 < 0.75、连续两帧放大、写过 ≥ 3 次、速度为正 |
+| `检测到打开过渡，开始接管` | 接管真的开始了（点图标也会走到这里） | 判据没满足：缩放要 < 0.75、连续两帧放大、写过 ≥ 3 次、速度为正；或系统动画倍率不是 1×（日志里有 `已停用接管`）；或裁剪小于视口（verbose 日志：`跳过接管：裁剪 … 小于视口`） |
 | `松手 layer=… v=(…) px/s` | 松手时找到了「正在动的图层」 | 见下 |
 
 `松手` 那行出现之后，紧跟着应该是两种之一：
@@ -145,7 +155,7 @@ adb pull /data/local/tmp/gfx.trace
 - `Δv 可以忽略` —— 系统的曲线本来就带着手指的速度，没有可修的东西。
 - `松手：没有正在动的图层，不介入` —— 说明过渡不是由这份代码能看到的写入驱动的：
   旧版这多半意味着「写在 system_server 里」，现在那边也挂了同样的 hook；
-  `setMatrix` 的三个重载、`setScale`、`setCrop` 都认领了；如果三个作用域仍然都看不到，
+  `setMatrix` 的三个重载、`setScale`、`setCrop` 都认领了；如果两个作用域仍然都看不到，
   就是这个固件用了别的路径，得重新摸。
 
 ## 五·五、重启作用域
