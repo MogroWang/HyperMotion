@@ -1,5 +1,22 @@
 # 更新日志
 
+## 1.0.2-beta.5
+
+### 修复：手势退出/进入应用的变形没有触发 —— 动画事务在 com.miui.home 进程
+
+- 实际日志显示：system_server 里 `变形开始` 的目标全是
+  `SnapshotStartingWindow ... animation-leash`（启动窗口快照，内容就是桌面截图），
+  所以只看到「进入应用时状态栏/桌面快照形变」，手势滑动退出/进入应用没有变形；
+  真正的手势动画在桌面进程 `com.miui.home`（`RecentsAnimation`）写事务，那里
+  `shapeProcess` 被关掉了（日志：`关18767`）。
+- `MotionRuntime` 对两个注入进程都允许形状覆盖层（`setShapeProcess(true)`）；桌面自己的内容层
+  靠名字过滤掉，不会再把桌面拉弯。
+- `isChromeLayer` 增加 `startingwindow` / `snapshotstarting` / `splashscreen`：启动窗口快照永远
+  不作为变形目标（它就是上一屏的截图，之前导致「整个桌面/状态栏形变」的视觉来源）。
+- 目标容器下没有记录到 buffer 子层时不再硬写容器：计数 `无目标N` 并在活动行显示；
+  `变形开始` 日志改为 `写层=N[真正写入的图层名]`，直接能看出写的是不是应用窗口。
+- 着色器未变，无需重装补丁；升级 APK 后重启手机。
+
 ## 1.0.2-beta.4
 
 ### 修复：不再让整个桌面/壁纸一起形变，只弯应用窗口自己那一层

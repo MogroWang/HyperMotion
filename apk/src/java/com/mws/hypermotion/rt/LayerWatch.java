@@ -260,6 +260,7 @@ public final class LayerWatch {
             new ConcurrentHashMap<Long, List<SurfaceControl>>();
     private final Map<Long, Long> shapeParentOf = new ConcurrentHashMap<Long, Long>();
     private int shapeChildWrites;
+    private int shapeNoTarget;
     private float viewportW;
     private float viewportH;
     private float cornerPx;
@@ -1307,11 +1308,26 @@ public final class LayerWatch {
                     float narrow = below ? sh.wBottom : sh.wTop;
                     float radiusRatio = sh.radius / Math.min(w, h);
                     List<SurfaceControl> drawTargets = shapeTargets(target.sc);
+                    if (drawTargets.isEmpty()) {
+                        shapeNoTarget++;
+                        if (shapeNoTarget <= 5) {
+                            HLog.i("变形无目标层（容器下没记录到 buffer 子层）layer="
+                                    + target.id + "[" + targetName + "]");
+                        }
+                        if (t.shapeOn) {
+                            clearShape(target, t);
+                        }
+                        return;
+                    }
                     int wrote = 0;
+                    String wroteName = "";
                     for (SurfaceControl gsc : drawTargets) {
                         if (Sf.setGenie(target.tx, gsc, w, h,
                                 narrow, sh.blend, radiusRatio)) {
                             wrote++;
+                            if (wroteName.length() == 0) {
+                                wroteName = Sf.layerName(gsc);
+                            }
                         }
                     }
                     if (wrote > 0) {
@@ -1321,11 +1337,9 @@ public final class LayerWatch {
                         }
                         if (!t.shapeOn) {
                             t.shapeOn = true;
-                            String childName = drawTargets.size() > 1
-                                    ? Sf.layerName(drawTargets.get(1)) : "";
                             HLog.i(String.format(java.util.Locale.US,
-                                    "变形开始 layer=%d[%s] 子层=%d[%s] 进度=%.2f 窄宽=%.2f 圆角=%.3f 方向=%s",
-                                    target.id, targetName, wrote - 1, childName,
+                                    "变形开始 layer=%d[%s] 写层=%d[%s] 进度=%.2f 窄宽=%.2f 圆角=%.3f 方向=%s",
+                                    target.id, targetName, wrote, wroteName,
                                     p, narrow, radiusRatio, below ? "下" : "上"));
                         }
                         return;
@@ -1360,7 +1374,8 @@ public final class LayerWatch {
                 || n.contains("workspace") || n.contains("hotseat")
                 || n.contains("dimmer") || n.contains("dim layer")
                 || n.contains("magnification") || n.contains("recents")
-                || n.contains("com.android.launcher");
+                || n.contains("startingwindow") || n.contains("snapshotstarting")
+                || n.contains("splashscreen") || n.contains("com.android.launcher");
     }
 
     /**
@@ -1556,13 +1571,13 @@ public final class LayerWatch {
                         + "｜接管 %d｜修正 %d｜Δv %.0f｜图层 %d"
                         + "｜分项 矩阵 %d 位置 %d 缩放 %d 透明 %d｜变形 %d"
                         + String.format(java.util.Locale.US,
-                        "｜形状 调%d 空%d 无%d 关%d 域%d 动%d 败%d 子写%d 子层%d maxp=%.2f(id=%d s=%.2f crop=%.0fx%.0f%s) "
+                        "｜形状 调%d 空%d 无%d 关%d 域%d 动%d 败%d 子写%d 无目标%d 子层%d maxp=%.2f(id=%d s=%.2f crop=%.0fx%.0f%s) "
                         + "minRel=%.2f(id=%d crop=%.0fx%.0f max=%.0fx%.0f) "
                         + "cropN 空%d 零%d 正%d %.0f..%.0fx%.0f..%.0f "
                         + "s=%.2f..%.2f a=%.2f..%.2f vp=%.0fx%.0f g=%d p=%d",
                         shapeCalls, shapeTxNull, shapeNoTrack, shapeOff, shapeInRange,
-                        shapeActive, shapeFail, shapeChildWrites, shapeChildren.size(),
-                        shapeMaxP, shapeMaxId, shapeMaxScale,
+                        shapeActive, shapeFail, shapeChildWrites, shapeNoTarget,
+                        shapeChildren.size(), shapeMaxP, shapeMaxId, shapeMaxScale,
                         shapeMaxCropW, shapeMaxCropH, shapeMaxHasCrop ? "C" : "-",
                         shapeMinRel, shapeMinId, shapeMinCropW, shapeMinCropH,
                         shapeMinMaxW, shapeMinMaxH,
