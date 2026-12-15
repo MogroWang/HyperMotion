@@ -261,6 +261,8 @@ public final class LayerWatch {
     private final Map<Long, Long> shapeParentOf = new ConcurrentHashMap<Long, Long>();
     private int shapeChildWrites;
     private int shapeNoTarget;
+    private String shapeNoTargetName = "";
+    private String shapeLastWroteName = "";
     private float viewportW;
     private float viewportH;
     private float cornerPx;
@@ -1310,8 +1312,9 @@ public final class LayerWatch {
                     List<SurfaceControl> drawTargets = shapeTargets(target.sc);
                     if (drawTargets.isEmpty()) {
                         shapeNoTarget++;
+                        shapeNoTargetName = targetName;
                         if (shapeNoTarget <= 5) {
-                            HLog.i("变形无目标层（容器下没记录到 buffer 子层）layer="
+                            HLog.i("变形无目标层（白名单未命中/容器下没记录到窗口子层）layer="
                                     + target.id + "[" + targetName + "]");
                         }
                         if (t.shapeOn) {
@@ -1335,6 +1338,7 @@ public final class LayerWatch {
                         if (wrote > 1) {
                             shapeChildWrites += wrote - 1;
                         }
+                        shapeLastWroteName = wroteName;
                         if (!t.shapeOn) {
                             t.shapeOn = true;
                             HLog.i(String.format(java.util.Locale.US,
@@ -1442,16 +1446,15 @@ public final class LayerWatch {
     }
 
     /**
-     * 形状要写的 SurfaceControl 列表。<b>只写「最像是窗口 buffer」的那一层</b>，不再递归整棵子树：
-     * beta.3 曾经把 leash 下最多 4 层/16 个后代全写上，结果过渡容器里桌面/壁纸的子层
-     * （名字未必带 chrome 关键字）也被拉成漏斗，用户看到的是「整个桌面严重形变」。
-     *
+     * 形状要写的 SurfaceControl 列表。只写「像应用窗口」的 buffer 层：
      * <ul>
-     *   <li>root 是动画 leash/容器（名字含 leash，或 reparent 记录里有子层）：只取<b>直接子层</b>里
-     *       的第一个非系统层 —— 那通常就是窗口自己的 buffer 面；</li>
-     *   <li>root 不是容器（本身就是窗口面）：只写 root 自己，不再波及子层；</li>
-     *   <li>容器本身没有 buffer，不再写它（写了也不会画，只会在快照合并时被动继承给别的子层）。</li>
+     *   <li>root 自己就是应用窗口面（非 leash、没有子层记录、名字过白名单）：只写 root；</li>
+     *   <li>否则沿 reparent 关系向下 BFS（最多 4 层、最多 4 个目标），只收集名字过白名单且
+     *       不是 leash 的层。Task/Transition 级别的动画容器直接子层常常是 `Task=…` 之类的
+     *       中间容器，真正的应用窗口在下面几层 —— beta.6 只看直接子层，于是 175 次都成了
+     *       「无目标」，只有少数直接挂窗口的 app 生效。</li>
      * </ul>
+     * 白名单（`looksLikeAppWindow`）保证桌面/系统/壁纸/启动窗口层永远选不中。
      */
     private List<SurfaceControl> shapeTargets(SurfaceControl root) {
         List<SurfaceControl> out = new ArrayList<SurfaceControl>(2);
@@ -1461,32 +1464,43 @@ public final class LayerWatch {
         long rid = Sf.layerId(root);
         String rname = Sf.layerName(root);
         List<SurfaceControl> direct = directChildren(rid);
-        boolean container = isLeashName(rname) || !direct.isEmpty();
-        if (!container) {
-            if (looksLikeAppWindow(rname)) {
-                out.add(root);
-            }
+        boolean leash = isLeashName(rname);
+        if (!leash && direct.isEmpty() && looksLikeAppWindow(rname)) {
+            out.add(root);
             return out;
         }
-        SurfaceControl best = null;
-        String bestName = "";
-        for (SurfaceControl c : direct) {
-            if (c == null) {
-                continue;
+        List<Long> visited = new ArrayList<Long>(8);
+        visited.add(rid);
+        List<Long> ids = new ArrayList<Long>(4);
+        ids.add(rid);
+        for (int depth = 0; depth < 4 && !ids.isEmpty() && out.size() < 4; depth++) {
+            List<Long> next = new ArrayList<Long>(4);
+            for (int k = 0; k < ids.size() && out.size() < 4; k++) {
+                long id = ids.get(k);
+                List<SurfaceControl> cs = directChildren(id);
+                for (int j = 0; j < cs.size() && out.size() < 4; j++) {
+                    SurfaceControl c = cs.get(j);
+                    if (c == null) {
+                        continue;
+                    }
+                    long cid = Sf.layerId(c);
+                    if (cid == 0L || visited.contains(cid)) {
+                        continue;
+                    }
+                    visited.add(cid);
+                    String cn = Sf.layerName(c);
+                    if (isLeashName(cn)) {
+                        next.add(cid);
+                        continue;
+                    }
+                    if (looksLikeAppWindow(cn)) {
+                        out.add(c);
+                    } else {
+                        next.add(cid);
+                    }
+                }
             }
-            String cn = Sf.layerName(c);
-            // 只接受「包名/Activity」形态的窗口名；桌面内部层（LauncherRootView / Workspace /
-            // Hotseat / 空名 / SurfaceView[...] 等）永远不选，避免又把桌面拉变形。
-            if (!looksLikeAppWindow(cn)) {
-                continue;
-            }
-            if (best == null || (cn.indexOf('#') >= 0 && bestName.indexOf('#') < 0)) {
-                best = c;
-                bestName = cn;
-            }
-        }
-        if (best != null) {
-            out.add(best);
+            ids = next;
         }
         return out;
     }
@@ -1543,6 +1557,14 @@ public final class LayerWatch {
         }
         String n = name.toLowerCase(java.util.Locale.US);
         return n.contains("animation-leash") || n.contains("leash") || n.contains("effectlayer");
+    }
+
+    private static String shortName(String name) {
+        if (name == null || name.length() == 0) {
+            return "-";
+        }
+        String s = name.replace(' ', '_');
+        return s.length() > 44 ? s.substring(0, 44) : s;
     }
 
     private void clearShape(Target target, Track t) {
@@ -1605,7 +1627,7 @@ public final class LayerWatch {
                         "｜形状 调%d 空%d 无%d 关%d 域%d 动%d 败%d 子写%d 无目标%d 子层%d maxp=%.2f(id=%d s=%.2f crop=%.0fx%.0f%s) "
                         + "minRel=%.2f(id=%d crop=%.0fx%.0f max=%.0fx%.0f) "
                         + "cropN 空%d 零%d 正%d %.0f..%.0fx%.0f..%.0f "
-                        + "s=%.2f..%.2f a=%.2f..%.2f vp=%.0fx%.0f g=%d p=%d",
+                        + "s=%.2f..%.2f a=%.2f..%.2f vp=%.0fx%.0f g=%d p=%d 写层名=%s 无目标名=%s",
                         shapeCalls, shapeTxNull, shapeNoTrack, shapeOff, shapeInRange,
                         shapeActive, shapeFail, shapeChildWrites, shapeNoTarget,
                         shapeChildren.size(), shapeMaxP, shapeMaxId, shapeMaxScale,
@@ -1622,7 +1644,8 @@ public final class LayerWatch {
                         shapeAlphaMin == Float.MAX_VALUE ? 0f : shapeAlphaMin,
                         shapeAlphaMax == -Float.MAX_VALUE ? 0f : shapeAlphaMax,
                         viewportW, viewportH,
-                        genieOn ? 1 : 0, shapeProcess ? 1 : 0),
+                        genieOn ? 1 : 0, shapeProcess ? 1 : 0,
+                        shortName(shapeLastWroteName), shortName(shapeNoTargetName)),
                 writes, geometryWrites, cropWrites, releases, skips, inferred, takeovers,
                 corrections, lastDeltaV, tracks.size(), matrixWrites, positionWrites,
                 scaleWrites, alphaWrites, genieWrites);
