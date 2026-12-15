@@ -21,6 +21,8 @@
 adb pull /system/bin/surfaceflinger ./surfaceflinger
 
 ./build.sh ./surfaceflinger
+# 如果 3.0 的拉伸着色器在图形库里，把库也拉下来一起传（设置页一键安装会自动找出实际目标）：
+# ./build.sh ./surfaceflinger ./librenderengine.so
 ```
 
 `tools/sf_patch.py` 按**内容**找目标：靠 `uMaxStretchIntensity` / `uOverscrollX` /

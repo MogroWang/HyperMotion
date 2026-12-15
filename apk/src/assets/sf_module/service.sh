@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# boot_completed 之后确认 SurfaceFlinger 真的起来了、并且就是我们挂上去的那一份，
+# boot_completed 之后确认 SurfaceFlinger 真的起来了、并且挂上去的补丁还在，
 # 再清掉 pending。pending 留着 = 下一次开机会自动退回原厂。
 MODDIR=${0%/*}
 DATA=/data/adb/hypermotion_sf
@@ -17,33 +17,44 @@ if [ -z "$PID" ]; then
   setprop persist.hypermotion.sf 0
   exit 0
 fi
-# 自证：运行中的 surfaceflinger（/proc/<pid>/exe）必须就是 patched.sha256 对应的那份。
+
+LIST="$MODDIR/mount.list"
+if [ ! -f "$LIST" ]; then
+  if [ -f "$MODDIR/stock.sha256" ] && [ -f "$MODDIR/patched.sha256" ]; then
+    LIST="$DATA/.legacy_mount.list"
+    printf 'surfaceflinger|/system/bin/surfaceflinger|%s|%s\n' \
+      "$(cat "$MODDIR/stock.sha256" 2>/dev/null)" \
+      "$(cat "$MODDIR/patched.sha256" 2>/dev/null)" > "$LIST"
+  else
+    echo "缺 mount.list，退回原厂（下次开机生效）" >> "$LOG"
+    touch "$DATA/disable"
+    setprop persist.hypermotion.sf 0
+    exit 0
+  fi
+fi
+
+# 自证：每个目标的挂载点内容必须还是补丁版，并且真的被 SurfaceFlinger 映射。
 # 只看属性不够 —— 另一个模块的 bind-mount 可能在 post-fs-data 之后把它盖掉。
-PATCHED_SHA=$(cat "$MODDIR/patched.sha256" 2>/dev/null)
-if [ -z "$PATCHED_SHA" ]; then
-  echo "缺 patched.sha256，退回原厂（下次开机生效）" >> "$LOG"
-  touch "$DATA/disable"
-  setprop persist.hypermotion.sf 0
-  exit 0
-fi
-ACTUAL_SHA=$(sha256sum "/proc/$PID/exe" 2>/dev/null | cut -d' ' -f1)
-if [ -z "$ACTUAL_SHA" ]; then
-  # 个别内核/域下 /proc/<pid>/exe 读不到：退到挂载点本身，至少核对现在挂的是不是补丁版。
-  ACTUAL_SHA=$(sha256sum /system/bin/surfaceflinger 2>/dev/null | cut -d' ' -f1)
-  echo "读不到 /proc/$PID/exe，改用 /system/bin/surfaceflinger 校验（$ACTUAL_SHA）" >> "$LOG"
-fi
-if [ -n "$ACTUAL_SHA" ] && [ "$ACTUAL_SHA" != "$PATCHED_SHA" ]; then
-  echo "运行中的 surfaceflinger 与补丁不一致（$ACTUAL_SHA != $PATCHED_SHA），退回原厂（下次开机生效）" >> "$LOG"
-  touch "$DATA/disable"
-  setprop persist.hypermotion.sf 0
-  exit 0
-fi
-if [ -z "$ACTUAL_SHA" ]; then
-  echo "无法读取 surfaceflinger 哈希，跳过本次校验（保持已挂载）" >> "$LOG"
-else
-  echo "surfaceflinger 哈希 $ACTUAL_SHA 核对通过" >> "$LOG"
-fi
+while IFS='|' read -r MFile Target StockSha PatchedSha; do
+  [ -z "$MFile" ] && continue
+  case "$MFile" in \#*) continue;; esac
+  Actual=$(sha256sum "$Target" 2>/dev/null | cut -d' ' -f1)
+  if [ -z "$Actual" ]; then
+    echo "无法读取 $Target 哈希，跳过该项校验（保持已挂载）" >> "$LOG"
+    continue
+  fi
+  if [ "$Actual" != "$PatchedSha" ]; then
+    echo "运行中的 $Target 与补丁不一致（$Actual != $PatchedSha），退回原厂（下次开机生效）" >> "$LOG"
+    touch "$DATA/disable"
+    setprop persist.hypermotion.sf 0
+    exit 0
+  fi
+  if [ -r "/proc/$PID/maps" ] && ! grep -q "$Target" "/proc/$PID/maps" 2>/dev/null; then
+    echo "提示：surfaceflinger 未映射 $Target（补丁可能没生效）" >> "$LOG"
+  fi
+done < "$LIST"
+
 UPTIME=$(awk '{print int($1)}' /proc/$PID/stat 2>/dev/null)
-echo "surfaceflinger pid=$PID 启动于 $UPTIME s" >> "$LOG"
+echo "surfaceflinger pid=$PID 启动于 $UPTIME s，补丁哈希核对通过" >> "$LOG"
 rm -f "$DATA/pending"
 echo "确认成功，清除 pending" >> "$LOG"

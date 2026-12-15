@@ -45,7 +45,8 @@
 4. 回到设置页看「运行环境」：root、模块管理器、安装权限三项都应是绿点；
    「共存模块」一行会列出检测到的 HyperCeiler / HyperLight（只提示，不阻断）。
 5. **窗口变形需要的合成器补丁可以在设置页「变形着色器」里一键安装**（需 root）：
-   它会现读本机原厂 `/system/bin/surfaceflinger`、把原厂备份到 `/data/adb/hypermotion_sf/stock.bin`，
+   它会按 SurfaceFlinger 进程实际加载的库（`/system/bin/surfaceflinger` 或它映射的
+   `librenderengine.so` 等）现找拉伸着色器，把原厂备份到 `/data/adb/hypermotion_sf/stock/`，
    再把打过补丁的模块写到 `/data/adb/modules/hypermotion_sf/`；**必须重启一次生效**。
    卸载补丁会删除模块并关闭属性，重启后即回到原厂（不改系统分区）。
    也可以在电脑上用 `ksu-hypermotion/build.sh` 手动打包安装（见 `ksu-hypermotion/README.md`）。

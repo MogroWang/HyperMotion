@@ -61,7 +61,7 @@ apk/
       LogScan               模块日志 → 「在哪个进程、哪一版、有没有写入点」（主机可测）
       TakeoverPolicy        接管护栏：系统动画倍率 1×、带裁剪图层覆盖视口（主机可测）
       LayerPick             松手时挑 hot layer 的纯选择规则（主机可测）
-      ShaderPatch           在原厂 SurfaceFlinger 里找段换 genie 着色器（主机可测，APK 一键安装用）
+      ShaderPatch           在原厂合成器/图形库里找段换 genie 着色器（主机可测，APK 一键安装用）
     rt/                     运行时：观察、改写、帧驱动、设置
       WritePoints           事务写入点的分类表（含 setCrop，只观察）
       Reentry               三参 setMatrix 转发出来的调用不算第二次
@@ -86,7 +86,7 @@ apk/
       ApkProvider           把下载的 APK 交给系统安装器（自实现的最小 FileProvider）
       ModuleLog             用 root 读 logcat（不带 -t），交给 core/LogScan 解析
       Env / RootShell       环境检测（root / 框架 / 安装权限）与 su（含二进制读写通道）
-      SfPatchManager        一键安装 / 卸载合成器补丁：现读原厂 SF、写模块、备份与回读校验
+      SfPatchManager        一键安装 / 卸载合成器补丁：按 SF 进程映射找目标、写 mount.list 模块、备份与回读校验
 tools/
   HostTest.java             主机断言（254 项）
   version.py                版本解析、versionCode、发布类型、CHANGELOG 抽取
@@ -318,7 +318,7 @@ SystemUI 不再注入：那里只收得到触摸、不挂任何写入点，各�
 - **APK 内置的着色器 / 模块脚本必须与 `ksu-hypermotion/` 同源。** `apk/src/assets/sf_genie.sksl`、
   `apk/src/assets/sf_module/*.sh` 是设置页一键安装用的副本；`tools/host_test.sh` 会逐个 `cmp`，
   改一边必须同步另一边。一键安装直接写 `/data/adb/modules/hypermotion_sf/`（不调用 ksud），
-  安装前把原厂 SF 备份到 `/data/adb/hypermotion_sf/stock.bin`，卸载保留备份、只删模块并写 disable。
+  安装前把每个目标的原厂文件备份到 `/data/adb/hypermotion_sf/stock/`（`targets.conf` 记录路径/SHA），模块用 `mount.list` 描述目标与校验值；卸载保留备份、只删模块并写 disable。
 - **弹窗一律用 `ui/Sheet`，不要用 `AlertDialog` / `ProgressDialog`。** 原生弹窗和 M3E 是两套
   视觉（直角、系统按钮、灰底）。`Sheet` 提供 `confirm` / `choice` / `list` / `progress`，
   都是底部圆角卡 + 推入动画；整机重启这类重操作要**两次确认**。

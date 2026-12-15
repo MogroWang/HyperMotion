@@ -392,7 +392,7 @@ public final class SettingsActivity extends Activity {
         sfCard.addView(sfRow);
         TextView sfNote = m.body("补丁只替换本机固件 SurfaceFlinger 里的拉伸着色器，让窗口能画成弯曲的形状；"
                 + "没装补丁时变形不会生效。需要 root（KernelSU / SukiSU）。\n"
-                + "安装前会把原厂二进制备份到 /data/adb/hypermotion_sf/stock.bin；"
+                + "安装前会找出 SurfaceFlinger 实际加载的目标文件（可能是 /system/bin/surfaceflinger 或它映射的 lib*.so），把原厂二进制备份到 /data/adb/hypermotion_sf/stock/；"
                 + "重启后生效，卸载后重启即回到原厂（不修改系统分区）。"
                 + "万一开机异常，模块自身的校验会在下次开机自动退回原厂，"
                 + "也可以进 root 管理器安全模式或删除 /data/adb/modules/hypermotion_sf 兜底。");
@@ -1093,15 +1093,27 @@ public final class SettingsActivity extends Activity {
         if (res == null) {
             return;
         }
-        String body = "已写入模块：着色器偏移 0x" + Integer.toHexString(res.offset)
-                + "，容量 " + res.capacity + " 字节，新着色器 " + res.shaderBytes + " 字节。\n"
-                + "原厂 SHA-256：" + shortSha(res.stockSha256) + "\n"
-                + "补丁 SHA-256：" + shortSha(res.patchedSha256) + "\n"
-                + (res.fromBackup ? "本次用上次保存的原厂备份重新生成。\n" : "")
-                + "原厂二进制已备份到 " + SfPatchManager.BACKUP + "。\n\n"
-                + "必须重启手机才会生效（SurfaceFlinger 只在开机时挂载）。"
-                + "重启后在设置页确认状态变成「补丁在位」。";
-        Sheet.confirm(this, m, "变形补丁已安装", body, "立即重启", new Runnable() {
+        StringBuilder body = new StringBuilder();
+        if (res.fromBackup) {
+            body.append("本次用上次保存的原厂备份重新生成。\n");
+        }
+        SfPatchManager.TargetInfo[] ts = res.targets == null
+                ? new SfPatchManager.TargetInfo[0] : res.targets;
+        if (ts.length == 0) {
+            body.append("已写入模块。\n");
+        }
+        for (SfPatchManager.TargetInfo t : ts) {
+            body.append("目标：").append(t.path).append('\n')
+                    .append("着色器偏移 0x").append(Integer.toHexString(t.offset))
+                    .append("，容量 ").append(t.capacity).append(" 字节，新着色器 ")
+                    .append(t.shaderBytes).append(" 字节\n")
+                    .append("原厂 SHA-256：").append(shortSha(t.stockSha)).append('\n')
+                    .append("补丁 SHA-256：").append(shortSha(t.patchedSha)).append('\n');
+        }
+        body.append("原厂二进制已备份到 ").append(SfPatchManager.STOCK_DIR).append("/。\n\n")
+                .append("必须重启手机才会生效（SurfaceFlinger 只在开机时挂载）。")
+                .append("重启后在设置页确认状态变成「补丁在位」。");
+        Sheet.confirm(this, m, "变形补丁已安装", body.toString(), "立即重启", new Runnable() {
             public void run() {
                 reboot();
             }
@@ -1165,7 +1177,7 @@ public final class SettingsActivity extends Activity {
                         }
                         Sheet.confirm(SettingsActivity.this, m, "已卸载补丁",
                                 "模块目录已删除，属性已置 0，重启后 SurfaceFlinger 回到原厂。"
-                                        + "原厂备份仍保留在 " + SfPatchManager.BACKUP + "。",
+                                        + "原厂备份仍保留在 " + SfPatchManager.STOCK_DIR + "/。",
                                 "立即重启", new Runnable() {
                                     public void run() {
                                         reboot();

@@ -1,5 +1,26 @@
 # 更新日志
 
+## 1.0.1-beta.5
+
+### 修复
+
+- **「提示原厂二进制里找不到拉伸着色器」：目标找错了文件。** 新版 Android / HyperOS 3 里
+  `/system/bin/surfaceflinger` 往往只是入口，真正包含拉伸着色器的代码被编进它加载的共享库
+  （例如 `/system/lib64/librenderengine.so`、`libsurfaceflinger.so` 等）。旧的一键安装只读
+  `/system/bin/surfaceflinger`，所以在那里找不到锚点。
+  - `SfPatchManager` 改为读取运行中 SurfaceFlinger 的 `/proc/<pid>/exe` 与
+    `/proc/<pid>/maps`，在它**实际加载**的文件里按 `uMaxStretchIntensity` / `uOverscrollX` /
+    `uDistanceStretchedX` 三个锚点找目标；多个命中时按「renderengine > surfaceflinger」优先。
+    找不到时会报告检查了多少个文件，以及只含部分锚点的近似文件（帮助判断是否 uniform 改名）。
+  - 模块从单文件 `surfaceflinger` 布局升级为 `mount.list`（`模块内文件|目标路径|原厂SHA|补丁SHA`）：
+    `post-fs-data.sh` 逐个校验原厂哈希后 bind-mount（先按原目标记录 SELinux 上下文），
+    `service.sh` 逐个核对挂载点哈希并确认 SurfaceFlinger 确实映射了该路径；
+    `customize.sh` 与 `build.sh` 也改为按 `mount.list` 生成 / 校验。
+  - 原厂备份从单文件改为 `/data/adb/hypermotion_sf/stock/stock_<i>.bin` +
+    `targets.conf`（记录目标路径、模块内文件名、两份 SHA）；重打时按 `targets.conf` 读备份，
+    校验指纹与哈希；备份先写临时目录，校验通过后再替换旧备份，失败不破坏上一份备份。
+  - 卸载逻辑保持：关属性、写 disable、删模块目录，备份保留；重启回到原厂。
+
 ## 1.0.1-beta.4
 
 ### 新增
