@@ -46,6 +46,14 @@ public final class LayerWatch {
 
     /** 图层表上限：system_server 里图层生灭不断，给表一个硬上限，防止被异常场景撑大。 */
     private static final int MAX_TRACKS = 128;
+    /**
+     * 父子层表上限。旧版到 256 个父层就把整张表清空 —— 真机上动画 leash 每帧生灭，清一次就把
+     * 「Task → ActivityRecord → 窗口面」这些早就建立的静态层级边一起丢了，之后从 leash 往下
+     * BFS 永远走不到窗口面（实测：动 2308 次里 2144 次「无目标」）。改成按插入顺序淘汰最旧
+     * 的父层，容量给足，不会整表失忆。
+     */
+    private static final int MAX_SHAPE_PARENTS = 1024;
+    private static final int MAX_SHAPE_EDGES = 4096;
 
     /** 一段等待「新曲线第一个值」的延迟起跳。 */
     private static final class Pending {
@@ -257,8 +265,13 @@ public final class LayerWatch {
     private final Map<Long, List<SurfaceControl>> shapeChildren =
             new ConcurrentHashMap<Long, List<SurfaceControl>>();
     private final Map<Long, Long> shapeParentOf = new ConcurrentHashMap<Long, Long>();
+    /** 父层插入顺序（淘汰用）：见 {@link #MAX_SHAPE_PARENTS}。 */
+    private final java.util.concurrent.ConcurrentLinkedQueue<Long> shapeParentOrder =
+            new java.util.concurrent.ConcurrentLinkedQueue<Long>();
     private int shapeChildWrites;
     private int shapeNoTarget;
+    /** 诊断去重：见过的无目标根层（按去掉动态地址的前缀）。 */
+    private final java.util.HashSet<String> shapeSeenRoots = new java.util.HashSet<String>();
     private String shapeNoTargetName = "";
     private String shapeLastWroteName = "";
     private float viewportW;
@@ -1268,9 +1281,10 @@ public final class LayerWatch {
                     if (drawTargets.isEmpty()) {
                         shapeNoTarget++;
                         shapeNoTargetName = targetName;
-                        if (shapeNoTarget <= 5) {
-                            HLog.i("变形无目标层（白名单未命中/容器下没记录到窗口子层）layer="
-                                    + target.id + "[" + targetName + "]");
+                        if (shapeNoTarget <= 12 || shapeNoTarget % 200 == 0
+                                || firstTimeRoot(targetName)) {
+                            HLog.i("变形无目标层 layer=" + target.id + "[" + brief(targetName, 96) + "]"
+                                    + " 直子=" + childNames(t.id, 4) + " 父表=" + shapeChildren.size());
                         }
                         if (t.shapeOn) {
                             clearShape(target, t);
@@ -1346,7 +1360,8 @@ public final class LayerWatch {
                 || n.contains("dimmer") || n.contains("dim layer")
                 || n.contains("magnification") || n.contains("recents")
                 || n.contains("startingwindow") || n.contains("snapshotstarting")
-                || n.contains("splashscreen") || n.contains("com.android.launcher");
+                || n.contains("splashscreen") || n.contains("com.android.launcher")
+                || n.contains("launcheroverlaywindow") || n.contains("splash_screen");
     }
 
     /**
@@ -1388,16 +1403,36 @@ public final class LayerWatch {
         if (pid == 0L || pid == cid) {
             return;
         }
-        if (shapeChildren.size() > 256 || shapeParentOf.size() > 512) {
-            shapeChildren.clear();
-            shapeParentOf.clear();
+        // 淘汰最旧的父层，而不是整表清空（见 MAX_SHAPE_PARENTS 的说明）。
+        while (shapeChildren.size() >= MAX_SHAPE_PARENTS || shapeParentOf.size() >= MAX_SHAPE_EDGES) {
+            Long oldParent = shapeParentOrder.poll();
+            if (oldParent == null) {
+                break;
+            }
+            List<SurfaceControl> gone = shapeChildren.remove(oldParent);
+            if (gone != null) {
+                synchronized (gone) {
+                    for (SurfaceControl c : gone) {
+                        Long key = Sf.layerId(c);
+                        Long held = shapeParentOf.get(key);
+                        if (held != null && held.equals(oldParent)) {
+                            shapeParentOf.remove(key);
+                        }
+                    }
+                }
+            }
         }
         shapeParentOf.put(cid, pid);
         List<SurfaceControl> list = shapeChildren.get(pid);
         if (list == null) {
             List<SurfaceControl> fresh = new ArrayList<SurfaceControl>(2);
             List<SurfaceControl> prev = shapeChildren.putIfAbsent(pid, fresh);
-            list = prev != null ? prev : fresh;
+            if (prev == null) {
+                shapeParentOrder.add(pid);
+                list = fresh;
+            } else {
+                list = prev;
+            }
         }
         boolean exists = false;
         synchronized (list) {
@@ -1479,9 +1514,18 @@ public final class LayerWatch {
     }
 
     /**
-     * 白名单：图层名必须像「应用窗口」—— 含「包名(带点)/Activity」结构且不是桌面/系统/壁纸。
-     * 这是 beta.5 在桌面进程放开形状后桌面又被拉变形的根治：以前是黑名单关键字，桌面内部层
-     * 名字（LauncherRootView 等）没命中就漏过去；现在改成白名单，不像应用窗口的一律不写。
+     * 白名单（HyperOS 3）：只认「窗口面」的名字。真机上见过的形态：
+     * <ul>
+     *   <li>{@code 60ce53 com.mws.hypermotion/com.mws.hypermotion.ui.SettingsActivity}
+     *       （窗口面，��缀是窗口 token 的十六进制）</li>
+     *   <li>{@code d93b127 com.miui.notes/com.miui.notes.ui.NotesListActivity}、
+     *       {@code com.miui.notes/com.miui.notes.ui.NotesListActivity}（应用自己的 buffer 面）</li>
+     *   <li>{@code dea3697 com.tencent.mm}（没有 Activity 段的包名窗口）</li>
+     * </ul>
+     * 排除容器与系统层：{@code ActivityRecord{…}}、{@code WindowToken{…}}、{@code Task=…}、
+     * {@code Surface(…)}、带 leash 的、启动窗口/闪屏、{@link #isChromeLayer} 里的系统栏/桌面/壁纸。
+     * 旧版要求名字里必须有「/」，于是 {@code dea3697 com.tencent.mm} 这类永远选不中；同时会把
+     * {@code ActivityRecord{… pkg/Activity}} 这种没有 buffer 的容器当目标。
      */
     private static boolean looksLikeAppWindow(String name) {
         if (name == null || name.length() == 0) {
@@ -1490,22 +1534,120 @@ public final class LayerWatch {
         if (isChromeLayer(name)) {
             return false;
         }
-        String n = name.toLowerCase(java.util.Locale.US);
-        int slash = n.indexOf('/');
-        if (slash <= 0 || slash >= n.length() - 1) {
+        String n = name.trim();
+        String lower = n.toLowerCase(java.util.Locale.US);
+        // 启动应用时的闪屏窗口（`a4ebd95 Splash Screen com.miui.notes#206`）：它是有画面的
+        // 真实窗口，且正是冷启动过渡里被动画的那一层。快照型启动窗口（SnapshotStartingWindow）
+        // 不是它，仍被 isChromeLayer 拒绝。
+        if (lower.contains("splash screen") && lower.indexOf(".") > 0) {
+            return true;
+        }
+        if (lower.contains("leash") || lower.contains("splash") || lower.contains("dim layer")
+                || lower.contains("launcheroverlaywindow") || lower.contains("startingwindow")
+                || lower.contains("windowtoken") || lower.contains("activityrecord")
+                || lower.contains("task=") || lower.startsWith("surface(") || lower.startsWith("#")) {
             return false;
         }
-        int start = slash;
-        while (start > 0) {
-            char c = n.charAt(start - 1);
-            if (Character.isLetterOrDigit(c) || c == '.' || c == '_') {
-                start--;
-            } else {
-                break;
+        int sp = n.indexOf(' ');
+        if (sp > 0) {
+            if (!isHexToken(n.substring(0, sp))) {
+                return false;
+            }
+            n = n.substring(sp + 1).trim();
+            if (n.length() == 0) {
+                return false;
             }
         }
-        String pkg = n.substring(start, slash);
-        return pkg.length() >= 4 && pkg.indexOf('.') > 0;
+        int slash = n.indexOf('/');
+        if (slash == 0 || slash == n.length() - 1) {
+            return false;
+        }
+        String pkg = slash > 0 ? n.substring(0, slash) : n;
+        return isPackageName(pkg);
+    }
+
+    /** 4..12 位十六进制、且至少有一位数字（别把 dead 这种单词当哈希）。 */
+    private static boolean isHexToken(String s) {
+        if (s.length() < 4 || s.length() > 12) {
+            return false;
+        }
+        boolean digit = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!hex) {
+                return false;
+            }
+            if (c >= '0' && c <= '9') {
+                digit = true;
+            }
+        }
+        return digit;
+    }
+
+    /** 包名：小写字母/数字/下划线分隔的至少两段，例如 com.tencent.mm。 */
+    private static boolean isPackageName(String p) {
+        if (p.length() < 4) {
+            return false;
+        }
+        int dots = 0;
+        int seg = 0;
+        for (int i = 0; i < p.length(); i++) {
+            char c = p.charAt(i);
+            if (c == '.') {
+                if (seg == 0) {
+                    return false;
+                }
+                dots++;
+                seg = 0;
+            } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+                seg++;
+            } else {
+                return false;
+            }
+        }
+        return dots >= 1 && seg > 0;
+    }
+
+    /** 诊断：一个图层的直接子层名字（最多 max 个）。 */
+    private String childNames(long id, int max) {
+        List<SurfaceControl> cs = directChildren(id);
+        if (cs.isEmpty()) {
+            return "0";
+        }
+        StringBuilder b = new StringBuilder();
+        b.append(cs.size()).append('{');
+        for (int i = 0; i < cs.size() && i < max; i++) {
+            if (i > 0) {
+                b.append(" | ");
+            }
+            b.append(shortName(Sf.layerName(cs.get(i))));
+        }
+        return b.append('}').toString();
+    }
+
+    private static String brief(String name, int max) {
+        if (name == null) {
+            return "-";
+        }
+        return name.length() > max ? name.substring(0, max) : name;
+    }
+
+    /** 同一种根层（去掉动态地址）只记一次，最多 24 种。 */
+    private boolean firstTimeRoot(String name) {
+        if (name == null) {
+            return false;
+        }
+        int cut = name.indexOf("/@");
+        String key = cut > 0 ? name.substring(0, cut) : name;
+        if (key.length() > 48) {
+            key = key.substring(0, 48);
+        }
+        if (shapeSeenRoots.contains(key) || shapeSeenRoots.size() >= 24) {
+            return false;
+        }
+        shapeSeenRoots.add(key);
+        return true;
     }
 
     private List<SurfaceControl> directChildren(long id) {
