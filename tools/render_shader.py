@@ -1,6 +1,16 @@
 """CI: compile the installed (minified) SkSL and inspect CPU raster output."""
 from pathlib import Path
 import sys
+import traceback
+
+def report_error(kind, value, tb):
+    frames = traceback.extract_tb(tb)
+    msg = f'{kind.__name__}: {value} | {frames[-1].line}'
+    msg = msg.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+    print(f'::error file=tools/render_shader.py,line={frames[-1].lineno}::{msg}', flush=True)
+    sys.__excepthook__(kind, value, tb)
+
+sys.excepthook = report_error
 import skia
 
 sys.path.insert(0, 'ksu-hypermotion/tools')
@@ -46,7 +56,7 @@ for direction in (1, -1):
     widths = [(alpha[i] > 127).sum() for i in (24, 119)]
     assert direction * (int(widths[0]) - int(widths[1])) > 25, widths
     assert alpha[72, 40] == 0 and alpha[72, 110] == 255
-    assert abs(int(pixels[72, 90, 0]) - 153) < 10
+    assert abs(int(pixels[72, 90, 0]) - 153) < 10, (direction, pixels[72, 90])
 plain = draw(0, 0, 0, 0)
 for v in (.4, -.4):
     stretched = draw(v, 0, 0, 0)
