@@ -155,8 +155,27 @@ public final class WindowMotion {
     private final Spring strain = new Spring();
     private float strainAngle = 90f;
 
-    /** 慢行在哪一侧（−1 顶 … 1 底）。 */
+    /**
+     * 行因子实际用到的 g（−1 顶 … 1 底），已经按方向取过符号（见 {@link #rowG}）。
+     * 调用方给的是原始 g（{@link Genie#g}），不要自己取符号。
+     */
     public double genieG = 0.0;
+
+    /**
+     * 行因子用的 g：<b>打开时取反</b>。
+     *
+     * <p>公式 {@code f(ν) = 1 + m·g − 2·m·g·e(ν)} 里，凡是给出 f 的符号都让「靠近图标的一行」
+     * 因子小于 1（领先）。关闭时这正是观察到的样子：靠图标的一行先收窄。而打开时相反 ——
+     * 那一行整体滞后（文章：打开 m=0.231 作用于该行全部弹簧，靠近图标的行整体滞后，
+     * 于是图标一侧的边缘先随窗口的中心移动、再展开）。所以打开时把方向取反：
+     * 靠近图标一侧的行因子大于 1。
+     *
+     * <p>取反放在这里而不是各个调用方：{@code start} / {@code interrupt} / {@code setGenie}
+     * 三处都收原始 g，桌面注入（{@code rt/Takeover}）与演示页才不会各写一份符号。
+     */
+    private static double rowG(double g, boolean opening) {
+        return opening ? -g : g;
+    }
 
     /** 绘制形状时绕窗口中心再缩放的系数（1 = 不缩）。 */
     public double sizeFactor = 1.0;
@@ -228,19 +247,22 @@ public final class WindowMotion {
     /**
      * 从 {@code from} 出发，带着速度（vx、vy 为窗口中心，vw 为宽度，px/s）朝 {@code to} 走。
      *
-     * @param g       慢行在哪一侧（关闭：远离图标；打开：贴着图标），0 为不区分
+     * @param g       图标在窗口里的位置给出的方向参数（{@link Genie#g}，原始值，不要取反），
+     *                0 为不区分。打开时的取反由本类按 {@link #rowG} 处理。
      * @param opening true 为打开
      */
     public void start(Rect from, Rect to, double vx, double vy, double vw, long t, Params params,
                       double g, boolean opening, MotionSpec spec) {
         version++;
         this.params = params;
-        genieG = g;
+        double gRow = rowG(g, opening);
+        genieG = gRow;
         mid = new Row(1.0, 1.0);
         rows = new Row[rowCount];
         ensureGeometry(rowCount);
         for (int i = 0; i < rowCount; i++) {
-            double f = Genie.factor(g, i / (rowCount - 1.0), opening);
+            double f = Genie.factor(gRow, i / (rowCount - 1.0), opening);
+            // 打开：水平与纵向全部弹簧都乘 f；关闭：只有水平（中心 x、宽度），纵向用 1。
             rows[i] = new Row(f, opening ? f : 1.0);
         }
         mid.start(from, to, vx, vy, vw, t, params);
@@ -308,9 +330,10 @@ public final class WindowMotion {
      * 换到新的 response。
      */
     public void setGenie(double g, Rect to, long t, Params params, boolean opening) {
-        genieG = g;
+        double gRow = rowG(g, opening);
+        genieG = gRow;
         for (int i = 0; i < rows.length; i++) {
-            double f = Genie.factor(g, i / (rows.length - 1.0), opening);
+            double f = Genie.factor(gRow, i / (rows.length - 1.0), opening);
             rows[i].fx = f;
             rows[i].fy = opening ? f : 1.0;
         }
@@ -420,6 +443,23 @@ public final class WindowMotion {
             out[i * 3] = (float) cs[i];
             out[i * 3 + 1] = (float) ws[i];
             out[i * 3 + 2] = (float) ys[i];
+        }
+    }
+
+    /**
+     * 逐行的<b>速度</b>（px/s），与 {@link #rowGeometry} 一一对应：每行依次是
+     * 中心 x 的速度、宽度的速度、中心 y 的速度。
+     *
+     * <p>给主机断言用：打断（{@link #interrupt}）必须保留每一行各自的位置<b>与速度</b>，
+     * 只看 {@link #velocityY()}（窗口整体）看不出某一行掉速。
+     */
+    public void rowVelocity(float[] out) {
+        int n = Math.min(rows.length, out.length / 3);
+        for (int i = 0; i < n; i++) {
+            Row r = rows[i];
+            out[i * 3] = (float) r.cx.velocity();
+            out[i * 3 + 1] = (float) r.w.velocity();
+            out[i * 3 + 2] = (float) r.cy.velocity();
         }
     }
 

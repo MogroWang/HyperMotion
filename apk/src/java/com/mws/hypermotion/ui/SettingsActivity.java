@@ -444,10 +444,11 @@ public final class SettingsActivity extends Activity {
         basic.addView(previewHead);
 
         preview = new MotionPreview(this, m);
+        preview.setOnClickListener(v -> previewBtn.performClick());
         preview.setSpeed(flt(Prefs.K_SPEED, 1f));
         basic.addView(preview, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, m.dp(150)));
-        TextView previewSub = m.body("循环播放一次打开与收起。点画面也能暂停，方便对着某一帧调参数。");
+        TextView previewSub = m.body("本地模拟打开与收起，点画面暂停。窗口变形开关从下一段动画生效，不代表系统补丁已加载。");
         previewSub.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f);
         previewSub.setPadding(0, m.dp(2), 0, m.dp(8));
         basic.addView(previewSub);
@@ -1018,9 +1019,16 @@ public final class SettingsActivity extends Activity {
             b.append("状态：无法读取（需要 root）\n").append(st.error);
         } else {
             if (st.propOn) {
-                b.append("状态：补丁在位（变形着色器已挂载）");
+                b.append("状态：补丁在位（变形着色器协议 ").append(SfPatchManager.PROTOCOL)
+                        .append(" 已通过开机映射校验，实际效果请以屏幕为准）");
+            } else if (st.propMounted) {
+                b.append("状态：补丁挂着但没被确认（属性值 ").append(st.propValue)
+                        .append("）—— 变形不会生效");
             } else if (st.disabled) {
                 b.append("状态：已禁用 / 已卸载（重启后使用原厂 SurfaceFlinger）");
+            } else if (st.moduleInstalled && st.staged) {
+                b.append("状态：已挂载，等待开机校验（开机约 1 分钟后自动确认；\n"
+                        + "期间变形不写入，确认后自动生效，不用重启）");
             } else if (st.moduleInstalled) {
                 b.append("状态：已安装，等待重启生效");
             } else {
@@ -1030,7 +1038,12 @@ public final class SettingsActivity extends Activity {
                     ? "已安装" + (st.moduleVersion.isEmpty() ? "" : " " + st.moduleVersion)
                     : "未安装");
             b.append(" · 原厂备份：").append(st.backup ? "有" : "无");
-            if (st.stale) {
+            if (st.moduleInstalled
+                    && !String.valueOf(SfPatchManager.PROTOCOL).equals(st.moduleProto)) {
+                b.append("\n注意：这套补丁是旧协议（").append(st.moduleProto.isEmpty() ? "未标记" : st.moduleProto)
+                        .append("），新版运行时会拒绝发变形参数。\n"
+                                + "请点「一键安装 / 更新补丁」重新生成并重启手机。");
+            } else if (st.stale) {
                 b.append("\n注意：补丁里的着色器是旧版，当前窗口变形不会生效。\n"
                         + "请点「一键安装 / 更新补丁」重新生成并重启手机。");
             }
@@ -1121,7 +1134,9 @@ public final class SettingsActivity extends Activity {
                     .append("原厂 SHA-256：").append(shortSha(t.stockSha)).append('\n')
                     .append("补丁 SHA-256：").append(shortSha(t.patchedSha)).append('\n');
         }
-        body.append("原厂二进制已备份到 ").append(SfPatchManager.STOCK_DIR).append("/。\n\n")
+        body.append("着色器协议：v").append(res.protocol)
+                .append("（新着色器只在开机校验确认真的被 SurfaceFlinger 映射后启用变形）。\n")
+                .append("原厂二进制已备份到 ").append(SfPatchManager.STOCK_DIR).append("/。\n\n")
                 .append("必须重启手机才会生效（SurfaceFlinger 只在开机时挂载）。")
                 .append("重启后在设置页确认状态变成「补丁在位」。");
         Sheet.confirm(this, m, "变形补丁已安装", body.toString(), "立即重启", new Runnable() {
@@ -1136,10 +1151,10 @@ public final class SettingsActivity extends Activity {
             return;
         }
         Sheet.confirm(this, m, "卸载变形补丁？",
-                "将关闭 persist.hypermotion.sf 并删除模块目录 "
+                "将关闭 persist.hypermotion.sf（值回到 0，下次刷新设置时停发变形参数）并删除模块目录 "
                         + SfPatchManager.MODULE + "；重启后 SurfaceFlinger 回到原厂，"
                         + "不修改系统分区。原厂备份会保留。\n\n"
-                        + "重启前当前开机里已挂载的补丁不会立刻消失。",
+                        + "重启前当前开机里已挂载的补丁版文件不会立刻消失。",
                 "卸载", new Runnable() {
                     public void run() {
                         runSfUninstall();

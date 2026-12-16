@@ -5,11 +5,11 @@
 
 ```sh
 ./tools/host_test.sh     # 纯 Java 断言 + Python 参考实现 + 版本号一致性，不碰手机
-./apk/build.sh           # 出 out/HyperMotion.apk（只需 Android SDK，不需要 Gradle）
+python3 ksu-hypermotion/tools/sf_patch.py --selftest
 python3 tools/version.py selftest
 ```
 
-改完必须跑前两条。`build.sh` 里有防御：签名指纹对不上、框架 API 被编进 APK、
+改完跑以上测试，APK 由 GitHub Actions 构建，本地不打包。`build.sh` 里有防御：签名指纹对不上、框架 API 被编进 APK、
 `META-INF/xposed/` 三件元数据缺任何一个，都会直接失败。
 
 ---
@@ -89,7 +89,7 @@ apk/
       Env / RootShell       环境检测（root / 框架 / 安装权限）与 su（含二进制读写通道）
       SfPatchManager        一键安装 / 卸载合成器补丁：按 SF 进程映射找目标、写 mount.list 模块、备份与回读校验
 tools/
-  HostTest.java             主机断言（276 项）
+  HostTest.java             主机断言（数量以实际输出为准）
   version.py                版本解析、versionCode、发布类型、CHANGELOG 抽取
   verify_motion.py          独立重算文章里的数（46 项）
   fakes/                    假的事务类型（分类表按简单名匹配）
@@ -103,7 +103,7 @@ docs/                       架构对照、HyperOS 3 适配笔记
 ## 三、版本与发布
 
 - **唯一来源**：`apk/version.properties` 里的 `version=`。不要在任何别处再写一遍版本号。
-- **格式**：`x.y.z`（正式版）或 `x.y.z-beta.N`（预发布，N ∈ 1..49）。
+- **格式**：`x.y.z`（正式版）或 `x.y.z-beta.N`（预发布，N ∈ 1..8）。
 - **versionCode**（`tools/version.py`，`build.sh` 与 CI 共用同一套算术）：
 
   ```
@@ -151,7 +151,7 @@ docs/                       架构对照、HyperOS 3 适配笔记
 `rectFor(icon, p)` 在全屏与图标之间线性插值。拖动、松手、飞行改的都是这一个量。
 
 - **拖动**：`p = p0 + towardHome · (fingerY − grabY) / travel`
-  （`GestureProgress.dragged`；`towardHome = −1` 表示往上拖是回家）。
+  （`GestureProgress.dragged`；演示与脚本固定 `HOME_DIR = −1`，上下排图标都上滑回家）。
 - **抓住飞行中的窗口**：先 `evaluate`，再用**宽度**反推 `p`，并记下当时的矩形。
   之后走「偏移形式」`r = grabRect + path(p) − path(grabP)` —— `p = grabP` 时正好重合，
   第一帧不会跳。绝对坐标映射做不到这一点。
@@ -161,7 +161,7 @@ docs/                       架构对照、HyperOS 3 适配笔记
 - **回家判定**：`GestureProgress.settlesHome(p, vp, 0.12)`，把落点投影到 0.12 s 后看过不过半。
   不要退回「进度过半 OR 速度够大」的硬切换。
 - **脚本的手**：在 `DOWN` 时记锚点 `(grabP, fingerY)`，之后 `fingerY` 由 `p` 反推
-  （`scriptAnchorY + scriptDir·(p − scriptAnchorP)·travel`），并通过 `drag()` 回到同一个 `p`。
+  （`scriptAnchorY + HOME_DIR·(p − scriptAnchorP)·travel`），并通过 `drag()` 回到同一个 `p`。
   不要在脚本里直接写 `fingerY = 高度 × 比例` —— 那又变成两套映射。
 
 **收进图标的三条曲线**都在 `core/WindowPath`（`contentAlpha` / `iconAlpha` / `cornerRadius`），
@@ -207,9 +207,10 @@ SystemUI 不再注入：那里只收得到触摸、不挂任何写入点，各�
 - **共存模块只提示不阻断。** `ui/Env` 检测 HyperCeiler / HyperLight（清单 `<queries>` 里也有
   这两个包名，漏了 `getPackageInfo` 会看不见），设置页「共存模块」只给建议文案；不要写
   「已兼容」的结论。
-- **SF 补丁自证。** `post-fs-data.sh` 挂载后回读 `/system/bin/surfaceflinger` 的 SHA，
-  `service.sh` 再校验 `/proc/<pid>/exe` 的 SHA；失配就写 `disable` 并清
-  `persist.hypermotion.sf`。只看属性不算数 —— 别的模块的 bind-mount 可能盖在后面。
+- **SF 协议 2。** `GeniePacket` 将宽度与中心各量化为 11 位，`vectorX` 符号只控制混合，不代表哪行窄。`mappedChildBounds.left/top` 打包局部原点、缩放和圆角；不要假设 `maxAmount` 或右下边界能直接进 uniform。普通帧保留系统拉伸。改协议要同步 `Sf`、SkSL、安装器与开机脚本，并更新 `tools/render_shader.py`。
+- **开机验证。** `post-fs-data.sh` 只校验、挂载、标记待确认。`service.sh` 核对每项目标 SHA、运行映射的设备号与 inode，确认 `sys.hypermotion.sf` 和 `persist.hypermotion.sf` 同为 2 后才允许发送。禁止整盘重挂 `/data`。不要把映射或调用成功宣传为屏幕已生效。
+- **层与输入。** 三参矩阵的数组是输出缓冲；必须读 Matrix、返回修改后的副本。不同包装优先按 `getLayerId` 对齐；事务目标不可跨线程共享。清除按实际写入层和当前持有者执行，不可重搜新子树替代旧目标。裁剪偏移不再同时叠加到位置；推断松手用 τ。`tools/runtime_test` 用模拟事务执行真实运行时代码，不可编入 APK。
+- **演示与注入。** `WindowMotion` 接收原始图标 g，打开时内部取反，关闭只改水平通道；松手速度 x、y、宽度都由进度变化率换算。`ShapeCurve` 是未知端点时的进度近似，不是完整桌面手势状态机。
 
 - **子进程也要注入。** 桌面的最近任务常在 `com.miui.home:recents`；旧版把子进程
   `detach()` 掉，于是从最近任务开始的手势完全没有 hook。每个进程各有一份静态状态，互不影响。
@@ -312,9 +313,7 @@ SystemUI 不再注入：那里只收得到触摸、不挂任何写入点，各�
 - **界面动效**：页签切换（`SettingsActivity#show`）、按钮按压（`M3#press`）、滑块读数
   （`M3#slider`）都用 `ViewPropertyAnimator`，150–200 ms。不引动画库；数值格式与动效参数
   都收在 `M3` 里，新增控件照这个来。
-- **手感预览**（`ui/MotionPreview`）只复用 `core/Spring` 与 `core/WindowPath`，**不要**给它另写
-  一条缓动曲线 —— 预览与真机不一致比没有预览更糟。response 由「动画速度」滑块换算
-  （`0.42 / speed`），暂停只停 `postInvalidateOnAnimation`，不清进度。
+- **手感预览**与演示都用 `WindowMotion` 的 24 行模型、`GenieMesh` 和 `WindowPath`。位置、缩放和布局各读自己的 response，按速度倍率缩放；暂停冻结时钟，恢复不重启弹簧。预览不证明 SF 已加载。
 - **「通过」用 `M3.success`（绿）**，不要用主题主色：主色是紫的，一眼看不出「这项没问题」。
 - **APK 内置的着色器 / 模块脚本必须与 `ksu-hypermotion/` 同源。** `apk/src/assets/sf_genie.sksl`、
   `apk/src/assets/sf_module/*.sh` 是设置页一键安装用的副本；`tools/host_test.sh` 会逐个 `cmp`，
@@ -332,8 +331,8 @@ SystemUI 不再注入：那里只收得到触摸、不挂任何写入点，各�
 ## 八、测试与构建
 
 ```sh
-./tools/host_test.sh          # Java 276 项 + Python 46 项 + 版本号 6 组 + 作用域检查 + 内置脚本同步
-./apk/build.sh                # 出包（调试签名，指纹会核对）
+./tools/host_test.sh          # Java 核心与模拟事务 + Python 46 项 + 版本号 6 组 + 作用域检查 + 内置脚本同步
+python3 ksu-hypermotion/tools/sf_patch.py --selftest
 ./apk/build.sh --version      # 只打印「版本名 versionCode」，CI 与测试用它核对
 python3 tools/version.py selftest
 ```
@@ -391,4 +390,4 @@ python3 tools/version.py selftest
    注入侧读它（必要时 `applyPrefs` 每 2 s 同步）。
 4. 新增 hook：走 `Hooks.hook`，给稳定的 id，异常退回 `proceed()`；在诊断里留一行。
 5. 改了行为：更新 `CHANGELOG.md` 的同版本小节（CI 直接把它当发布说明）。
-6. 跑 `./tools/host_test.sh` 与 `./apk/build.sh`，再 `git status` 看有没有混进产物。
+6. 跑主机与补丁自检、检查 `git status`；推送后按提交号核对 Actions 的测试、构建和发布。

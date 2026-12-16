@@ -216,7 +216,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
     /** 脚本按下那一刻的锚点：之后按同一个「进度 ↔ 手指」映射反推位置，窗口不会被拽偏。 */
     private float scriptAnchorY;
     private float scriptAnchorP;
-    private int scriptDir = -1;
+    private static final int HOME_DIR = -1; // 返回手势始终上滑，图标位置只决定飞行方向。
 
     // ---- 运行
     private boolean running;
@@ -522,7 +522,19 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL: {
                     if (grabbed) {
-                        release(tau, e.getActionMasked() == MotionEvent.ACTION_CANCEL);
+                        boolean cancel = e.getActionMasked() == MotionEvent.ACTION_CANCEL;
+                        if (!cancel && dragWin >= 0 && wins[dragWin].homeTarget
+                                && Math.hypot(x - downX, y - downY) < slop) {
+                            // A tap during closing reverses the live rows, not a zero-speed restart.
+                            int icon = wins[dragWin].icon;
+                            dragWin = -1;
+                            tap(icon, tau);
+                        } else {
+                            if (!cancel && Math.abs(y - fingerY) > .5f) {
+                                fingerX = x; fingerY = y; drag(tau);
+                            }
+                            release(tau, cancel);
+                        }
                     } else if (pendingIcon >= 0 && e.getActionMasked() == MotionEvent.ACTION_UP) {
                         tap(pendingIcon, tau);
                     }
@@ -605,6 +617,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         w.grabY = fingerY;
         w.p = w.grabP;
         w.fitP.reset();
+        w.fitP.add(tau, w.grabP);
         w.lastTau = tau;
         w.landed = false;
         fingerDown = true;
@@ -622,8 +635,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         if (!w.active) {
             return;
         }
-        int dir = GestureProgress.towardHome(iconCy(w.icon), full.centerY());
-        float p = GestureProgress.dragged(w.grabP, fingerY - w.grabY, travel, dir);
+        float p = GestureProgress.dragged(w.grabP, fingerY - w.grabY, travel, HOME_DIR);
         w.p = p;
         // 增量 + 偏移：p = grabP 时正好是抓住那一刻的矩形，不会跳（见 WindowPath）。
         WindowPath.draggedRect(full, iconRect(w.icon), w.grabRect, w.grabP, p, scratchRect);
@@ -669,11 +681,17 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         boolean home = cancelled ? w.p > 0.5f
                 : GestureProgress.settlesHome(w.p, vp, 0.12);
         Rect to = home ? iconRect(w.icon) : new Rect(full);
+        double iconCx = iconCx(w.icon);
         double iconCy = iconCy(w.icon);
+        // 三条通道都按链式法则：矩形是 p 的函数，所以每一项都是 vp 乘以它对 p 的导数。
+        // x 方向以前写死成 0：图标不在屏幕正中时窗口的横移在松手那一帧就「掉速」（停在原地
+        // 等弹簧重新加速），正好是文章说的松手要传递的那个速度。
+        double vx = vp * (iconCx - full.centerX());
         double vy = vp * (iconCy - full.centerY());
         double vw = vp * (iconRect(w.icon).width() - full.width());
+        // 原始 g（不要取反）：打开的取反在 WindowMotion.rowG 里做。
         double g = genieOn ? Genie.g((float) iconCy, full) : 0.0;
-        w.motion.start(new Rect(w.motion.rect), to, 0, vy, vw, tau, params, g, !home, spec);
+        w.motion.start(new Rect(w.motion.rect), to, vx, vy, vw, tau, params, g, !home, spec);
         w.motion.evaluate(tau, spec);
         w.homeTarget = home;
         w.landed = false;
@@ -804,8 +822,12 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
         tSim += dt;
         long tau = (long) (tSim * 1e9);
         runScript(tau);
-        for (Win w : wins) {
-            if (!w.active || w.landed) {
+        // 正在被手指拖着的那个窗口，p 就是手指给的（见 drag()）—— 不要在这里用宽度反推
+        // 把它盖掉：拖动用的是「增量 + 偏移」（WindowPath.draggedRect），抓住时窗口还在飞的话
+        // 宽度反推出来的 p 与手指的 p 不是同一个数，松手时回不回家的判定会跟着偏。
+        for (int i = 0; i < SLOTS; i++) {
+            Win w = wins[i];
+            if (!w.active || w.landed || i == dragWin) {
                 continue;
             }
             w.motion.evaluate(tau, spec);
@@ -844,7 +866,7 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
             float from = cur.kind == DOWN ? scriptAnchorP : cur.p;
             p = lerp(from, nxt.p, ease(f));
         }
-        fingerY = scriptAnchorY + scriptDir * (p - scriptAnchorP) * travel;
+        fingerY = scriptAnchorY + HOME_DIR * (p - scriptAnchorP) * travel;
         fingerX = iconCx(scene.icon);
         facts.gestureActive = true;
         drag(tau);
@@ -865,7 +887,6 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
                 fingerDown = true;
                 dragY0 = full.bottom - full.height() * 0.04f;
                 travel = travel();
-                scriptDir = GestureProgress.towardHome(iconCy(k.icon), full.centerY());
                 fingerY = dragY0 - k.p * travel;
                 fingerX = iconCx(k.icon);
                 facts.gestureActive = true;
@@ -968,8 +989,9 @@ public final class DemoView extends View implements Choreographer.FrameCallback 
 
     /** 收尾：关闭的窗口落地后，真实图标与它的最后一帧落在同一帧上。 */
     private void settleCheck(long tau) {
-        for (Win w : wins) {
-            if (!w.active || w.landed || !w.homeTarget) {
+        for (int i = 0; i < SLOTS; i++) {
+            Win w = wins[i];
+            if (i == dragWin || !w.active || w.landed || !w.homeTarget) {
                 continue;
             }
             if (!w.motion.isSettled(spec)) {

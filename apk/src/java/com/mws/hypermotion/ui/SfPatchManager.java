@@ -53,6 +53,21 @@ final class SfPatchManager {
     static final String PENDING = DATA + "/pending";
     static final String LOG = DATA + "/log";
     static final String MOUNT_LIST = MODULE + "/mount.list";
+    static final String STAGED = DATA + "/staged";
+
+    /**
+     * 变形着色器协议版本。四处的数字必须一致：本常量、{@code rt/Sf.setGenie} 的编码、
+     * {@code ksu-hypermotion/sksl/sf_genie.sksl}（协议 2 是 core/GeniePacket 的行打包）、
+     * 模块脚本里的 {@code PROTO=2}。
+     *
+     * <p>系统属性 {@code persist.hypermotion.sf} 的值就是这个协议号：开机时 post-fs-data 只挂载、
+     * 不激活；service.sh 确认运行中的 SurfaceFlinger 真的映射了补丁版（设备号 + inode 与目标
+     * 挂载一致）之后才把它置成这个数。所以读到 2 = 新版补丁实测在位；读到 1 = 旧协议补丁
+     * （旧版脚本写死的 1），新 APK 会拒绝往它发变形参数；读到别的值 = 没确认，不发。
+     */
+    static final int PROTOCOL = 2;
+    /** 协议 2 着色器必有的两个记号（行打包的 unpackRow 与量化单位 4194304）。 */
+    private static final String[] PROTOCOL_SIG = {"unpackRow(", "4194304"};
 
     private static final String[] SCRIPTS = {
             "customize.sh", "post-fs-data.sh", "service.sh", "uninstall.sh",
@@ -66,8 +81,17 @@ final class SfPatchManager {
     static final class Status {
         boolean rootOk;
         String error = "";
+        /** 属性原值（persist.hypermotion.sf）。 */
+        String propValue = "";
+        /** 属性等于当前协议号 = 新版补丁经开机映射校验后实测在位。 */
         boolean propOn;
+        /** 属性不是 0（挂载着的补丁可能是旧协议，也可能还没被 service.sh 确认）。 */
+        boolean propMounted;
         boolean moduleInstalled;
+        /** 模块目录里 proto 文件的内容（"2" 才是当前协议）。 */
+        String moduleProto = "";
+        /** 这次开机已挂载、通过了 post-fs-data 的校验，等 service.sh 确认映射后激活。 */
+        boolean staged;
         boolean disabled;
         boolean pending;
         boolean backup;
@@ -76,6 +100,11 @@ final class SfPatchManager {
         /** 模块里记录的着色器 SHA 与当前 APK 内置着色器不一致：补丁是旧版，需要重新安装。 */
         boolean stale;
         String shaderSha = "";
+
+        /** 补丁可能是挂载态（装/换补丁必须走原厂备份而不是读系统当前文件）。 */
+        boolean mountedLikely() {
+            return propMounted || (!disabled && (pending || staged));
+        }
     }
 
     /** 一个目标的安装结果。 */
@@ -91,6 +120,7 @@ final class SfPatchManager {
     /** 一次安装的结果（用于结果弹窗与日志）。 */
     static final class Installed {
         boolean fromBackup;
+        int protocol = PROTOCOL;
         TargetInfo[] targets = new TargetInfo[0];
     }
 
@@ -114,13 +144,16 @@ final class SfPatchManager {
     /** 读一次安装状态（root 一次 shell，几行输出）。 */
     static Status readStatus() {
         Status st = new Status();
-        String cmd = "echo HM_PROP=$(getprop " + PROP + " 2>/dev/null); "
+        String cmd = "echo HM_PROP_RAW=$(getprop " + PROP + " 2>/dev/null); "
+                + "echo HM_BOOT=$(getprop sys.hypermotion.sf 2>/dev/null); "
                 + "if [ -f '" + MODULE + "/module.prop' ]; then echo HM_MODULE=1; "
                 + "grep '^version=' '" + MODULE + "/module.prop' 2>/dev/null | head -1; "
                 + "else echo HM_MODULE=0; fi; "
                 + "[ -f '" + DISABLE + "' ] && echo HM_DISABLE=1 || echo HM_DISABLE=0; "
                 + "[ -f '" + PENDING + "' ] && echo HM_PENDING=1 || echo HM_PENDING=0; "
                 + "[ -f '" + META + "' ] && echo HM_BACKUP=1 || echo HM_BACKUP=0; "
+                + "[ -f '" + STAGED + "' ] && echo HM_STAGED=1 || echo HM_STAGED=0; "
+                + "echo HM_MODPROTO=$(cat '" + MODULE + "/proto' 2>/dev/null); "
                 + "echo HM_SHADER=$(cat '" + MODULE + "/shader.sha256' 2>/dev/null); "
                 + "echo HM_LOG_BEGIN; tail -n 4 '" + LOG + "' 2>/dev/null; echo HM_LOG_END";
         RootShell.Result r = RootShell.run(cmd, RootShell.SU_PATHS, 20L);
@@ -134,8 +167,16 @@ final class SfPatchManager {
         StringBuilder tail = new StringBuilder();
         for (String raw : r.output.split("\n")) {
             String line = raw.trim();
-            if (line.startsWith("HM_PROP=")) {
-                st.propOn = "1".equals(line.substring(8).trim());
+            if (line.startsWith("HM_PROP_RAW=")) {
+                st.propValue = line.substring(12).trim();
+                st.propOn = String.valueOf(PROTOCOL).equals(st.propValue);
+                st.propMounted = st.propValue.length() > 0 && !"0".equals(st.propValue);
+            } else if (line.startsWith("HM_BOOT=")) {
+                st.propOn &= String.valueOf(PROTOCOL).equals(line.substring(8).trim());
+            } else if (line.startsWith("HM_STAGED=")) {
+                st.staged = "1".equals(line.substring(10).trim());
+            } else if (line.startsWith("HM_MODPROTO=")) {
+                st.moduleProto = line.substring(12).trim();
             } else if (line.startsWith("HM_MODULE=")) {
                 st.moduleInstalled = "1".equals(line.substring(10).trim());
             } else if (line.startsWith("HM_DISABLE=")) {
@@ -352,6 +393,12 @@ final class SfPatchManager {
         if (!c.ok() || c.out.length == 0) {
             throw new IOException("读取 " + targetPath + " 失败：" + c.error());
         }
+        if (looksPatched(c.out)) {
+            throw new IOException("读到的 " + targetPath + " 仍是补丁版（含 HyperMotion 着色器标记），"
+                    + "不能把它当成原厂文件再打一次补丁。\n"
+                    + "当前开机里补丁还在挂载（属性可能是 0 但还没重启）。"
+                    + "请先重启手机回到原厂，再点「一键安装 / 更新补丁」。");
+        }
         Target t = new Target();
         t.path = targetPath;
         t.base = baseName(targetPath);
@@ -359,6 +406,32 @@ final class SfPatchManager {
         List<Target> list = new ArrayList<Target>();
         list.add(t);
         return list;
+    }
+
+    /** 二进制里是否已经含着色器协议 2 的记号（= 已经是补丁版，不能当原厂文件）。 */
+    private static boolean looksPatched(byte[] bin) {
+        if (bin == null || bin.length == 0) {
+            return false;
+        }
+        for (ShaderPatch.Range r : ShaderPatch.findCandidates(bin)) {
+            String text = new String(bin, r.start, r.length(), StandardCharsets.ISO_8859_1);
+            if (text.contains("unpackRow(") || text.contains("12345.0")) return true;
+        }
+        return false;
+    }
+
+    /** 内置着色器是不是当前协议的版本；不是就返回原因（空串 = 可以装）。 */
+    private static String shaderProtocolProblem(String sksl) {
+        if (sksl == null) {
+            return "读不到内置着色器";
+        }
+        for (String sig : PROTOCOL_SIG) {
+            if (!sksl.contains(sig)) {
+                return "APK 内置着色器不是协议 " + PROTOCOL + " 的版本（缺标记 " + sig
+                        + "）。这个 APK 的安装程序与着色器资源不一致，已中止，未改动系统。";
+            }
+        }
+        return "";
     }
 
     /**
@@ -379,7 +452,9 @@ final class SfPatchManager {
         String fingerprint = prop("ro.build.fingerprint");
         List<Target> targets;
         boolean fromBackup = false;
-        if (st.propOn) {
+        // 不只是「属性已激活」才算挂载着：旧协议属性 1、开机早期还没被 service.sh 确认
+        // （staged/pending 在、属性 0）也是挂载态 —— 这时系统里看到的是补丁版，不能当原厂再打一次。
+        if (st.mountedLikely()) {
             if (progress != null) {
                 progress.step("当前补丁在运行：读取上次保存的原厂备份…");
             }
@@ -393,6 +468,10 @@ final class SfPatchManager {
             progress.step("在内存里找着色器并替换…");
         }
         String sksl = assetText(ctx, "sf_genie.sksl");
+        String protoProblem = shaderProtocolProblem(sksl);
+        if (protoProblem.length() > 0) {
+            throw new IOException(protoProblem);
+        }
         for (int i = 0; i < targets.size(); i++) {
             Target t = targets.get(i);
             t.moduleFile = i + "_" + t.base;
@@ -464,7 +543,8 @@ final class SfPatchManager {
                 + "description=为 HyperMotion 的窗口变形（genie）替换合成器/图形库的拉伸着色器。按本机固件生成，校验失败则保持原厂。\n";
         runOrThrow("setprop " + PROP + " 0; "
                 + "rm -rf '" + MODULE + "' '" + UPDATE + "'; "
-                + "rm -f '" + DISABLE + "' '" + PENDING + "'; "
+                + "rm -f '" + DISABLE + "' '" + PENDING + "' '" + STAGED + "' '"
+                + DATA + "/.legacy_mount.list'; "
                 + "mkdir -p '" + MODULE + "'", "准备模块目录");
         StringBuilder mountList = new StringBuilder();
         try {
@@ -478,6 +558,9 @@ final class SfPatchManager {
                         .append(t.stockSha).append('|').append(t.patchedSha).append('\n');
             }
             writeFileOrThrow(MOUNT_LIST, mountList.toString().getBytes(StandardCharsets.UTF_8), "644");
+            // 着色器协议号：开机脚本只认与脚本里的 PROTO 相同的模块，不匹配就保持原厂。
+            writeFileOrThrow(MODULE + "/proto",
+                    (PROTOCOL + "\n").getBytes(StandardCharsets.UTF_8), "644");
             for (int i = 0; i < SCRIPTS.length; i++) {
                 writeFileOrThrow(MODULE + "/" + SCRIPTS[i], scriptBytes[i], "755");
             }
@@ -492,6 +575,8 @@ final class SfPatchManager {
             verify.append("[ -f module.prop ] && echo HM_OK_PROP || echo HM_BAD_PROP; ");
             verify.append("[ -s mount.list ] && echo HM_OK_LIST || echo HM_BAD_LIST; ");
             verify.append("[ -x post-fs-data.sh ] && echo HM_OK_SCRIPT || echo HM_BAD_SCRIPT; ");
+            verify.append("[ \"$(cat proto 2>/dev/null | tr -d ' \\r\\n')\" = '")
+                    .append(PROTOCOL).append("' ] && echo HM_OK_PROTO || echo HM_BAD_PROTO; ");
             for (int i = 0; i < targets.size(); i++) {
                 Target t = targets.get(i);
                 verify.append("[ \"$(sha256sum '").append(t.moduleFile)
@@ -502,7 +587,7 @@ final class SfPatchManager {
             RootShell.Result v = RootShell.run(verify.toString(), RootShell.SU_PATHS, 20L);
             String o = v.ok() ? v.output : "";
             boolean good = o.contains("HM_OK_PROP") && o.contains("HM_OK_LIST")
-                    && o.contains("HM_OK_SCRIPT");
+                    && o.contains("HM_OK_SCRIPT") && o.contains("HM_OK_PROTO");
             for (int i = 0; i < targets.size() && good; i++) {
                 good = o.contains("HM_OK_PATCH_" + i);
             }
@@ -552,7 +637,10 @@ final class SfPatchManager {
             progress.step("移除模块并关闭补丁属性…");
         }
         runOrThrow("setprop " + PROP + " 0; mkdir -p '" + DATA + "'; touch '" + DISABLE + "'; "
-                + "rm -f '" + PENDING + "'; rm -rf '" + MODULE + "' '" + UPDATE + "'; sync",
+                + "rm -f '" + PENDING + "' '" + STAGED + "' '" + META_NEW + "' '"
+                + BACKUP_FP_NEW + "' '" + DATA + "/.legacy_mount.list' '"
+                + DATA + "/.mount_check.tmp'; "
+                + "rm -rf '" + MODULE + "' '" + UPDATE + "' '" + STOCK_NEW + "'; sync",
                 "卸载模块");
         RootShell.Result v = RootShell.run("if [ ! -e '" + MODULE + "' ] && [ ! -e '"
                 + UPDATE + "' ] && [ \"$(getprop " + PROP + ")\" = \"0\" ]; then echo HM_OK; "

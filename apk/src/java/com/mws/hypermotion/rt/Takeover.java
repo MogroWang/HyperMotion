@@ -26,8 +26,7 @@ import com.mws.hypermotion.core.WindowMotion;
  * 几何来自同一个 {@link WindowMotion}（9 行，每行一个完整窗口），每帧拟合到着色器放得下的两行。
  *
  * <p>写入他人图层的属性必须显式清除（文章第六节）：系统不会替我们复位 stretch 效果，
- * 留着它，这个应用此后每次打开与关闭都会被残留的形状裁掉一部分。所以结束时会留下一个
- * 「待清除」的图层号，由下一次写这个图层的事务顺手清掉。
+ * 留着它，这个应用此后每次打开与关闭都会被残留的形状裁掉一部分。由 LayerWatch 统一登记实际写入层并在交接时清除。
  */
 public final class Takeover {
 
@@ -51,10 +50,6 @@ public final class Takeover {
     private float viewportW;
     private float viewportH;
     private float cornerPx;
-    private boolean genieWrote;
-    private boolean needsClear;
-    private long clearLayerId;
-
     /**
      * 开始接管。
      *
@@ -88,8 +83,6 @@ public final class Takeover {
         this.startTau = tau;
         this.lastTau = tau;
         this.spec = spec;
-        this.needsClear = false;
-        this.genieWrote = false;
         this.viewportW = viewportW;
         this.viewportH = viewportH;
         this.cornerPx = cornerPx;
@@ -134,7 +127,7 @@ public final class Takeover {
             // 正是从图标长出来的，中心离图标还不远。
             double g = Genie.g(from.centerY(), to);
             genie = new WindowMotion(Genie.ROWS);
-            genie.start(from, to, vx, vy, vs * viewportW, tau, spec.windowParams(), g, true, spec);
+            genie.start(from, to, vx + vs * viewportW * .5, vy + vs * viewportH * .5, vs * viewportW, tau, spec.windowParams(), g, true, spec);
             genie.evaluate(tau, spec);
         }
     }
@@ -154,19 +147,6 @@ public final class Takeover {
     /** 变形是否就绪（这一段接管带着 9 行模型）。 */
     public boolean genieReady() {
         return active && genie != null;
-    }
-
-    /** 结束之后是否还欠一次显式清除。 */
-    public boolean needsClear() {
-        return needsClear;
-    }
-
-    public long clearLayerId() {
-        return clearLayerId;
-    }
-
-    public void cleared() {
-        needsClear = false;
     }
 
     public void evaluate(long tau) {
@@ -205,22 +185,10 @@ public final class Takeover {
             // 退化（这一帧没有变形）：不写，保持上一帧的形状，别在窗口上凭空造一个形状。
             return false;
         }
-        float wTop = clamp((float) f.topWidth, 0.02f, 1f);
-        float wBottom = clamp((float) f.bottomWidth, 0.02f, 1f);
-        // 着色器只保留「漏斗」两参数编码（方向 + 最窄宽度）；中心偏移在接管路径里本来就
-        // 接近 0，且这条路径在本固件（缩放写入 0）不会触发。与 LayerWatch.applyShape 共用
-        // Sf.setGenie 的 Android 16 实际映射（width/height 非 0、-12345 标记、maxAmount 占位）。
-        float narrow = f.blend >= 0 ? wBottom : wTop;
-        // 圆角随窗口长满而收到 0：全屏的窗口不该有圆角。
         float radius = cornerPx * clamp(1f - (float) s, 0f, 1f);
-        float outW = viewportW > 1f ? viewportW : 1080f;
-        float outH = viewportH > 1f ? viewportH : 2400f;
-        boolean ok = Sf.setGenie(transaction, sc, outW, outH,
-                narrow, f.blend >= 0 ? 1f : -1f, radius / Math.min(outW, outH));
-        if (ok) {
-            genieWrote = true;
-        }
-        return ok;
+        return Sf.setGenie(transaction, sc, 0, 0, viewportW, viewportH,
+                (float) f.topWidth, (float) f.topCenter, (float) f.bottomWidth,
+                (float) f.bottomCenter, f.blend, radius, (float) s);
     }
 
     private static float clamp(float v, float lo, float hi) {
@@ -234,11 +202,6 @@ public final class Takeover {
     public void end(String why) {
         if (active) {
             HLog.v("接管结束（" + why + "）：" + elapsedMs() + " ms");
-            if (genieWrote) {
-                // 写进别人图层的属性必须由写入方清除，否则这个应用此后的每次开关都被残留形状裁掉。
-                needsClear = true;
-                clearLayerId = layerId;
-            }
         }
         active = false;
         genie = null;

@@ -26,7 +26,7 @@ mkdir -p "$MOD"
 if [ $# -ge 1 ]; then
   INPUTS=("$@")
 else
-  STOCK="$WORK/stock_surfaceflinger"
+  STOCK="$WORK/surfaceflinger"
   echo "-- 从设备拉取 surfaceflinger（若已挂载补丁版，先 touch disable 再重启）"
   adb pull /system/bin/surfaceflinger "$STOCK" >/dev/null
   INPUTS=("$STOCK")
@@ -35,6 +35,16 @@ fi
 echo "-- 放入模块脚本"
 cp "$HERE/module.prop" "$HERE/customize.sh" "$HERE/post-fs-data.sh" \
    "$HERE/service.sh" "$HERE/uninstall.sh" "$MOD/"
+
+VERSION=$(python3 "$ROOT/tools/version.py" name)
+CODE=$(python3 "$ROOT/tools/version.py" code)
+sed -e "s/^version=.*/version=$VERSION/" -e "s/^versionCode=.*/versionCode=$CODE/" \
+    "$HERE/module.prop" > "$MOD/module.prop"
+
+# 着色器协议版本与着色器指纹：post-fs-data / service 只认协议号相同的模块，不匹配就保持原厂；
+# APK 的设置页用 shader.sha256 判断装进去的是不是旧版着色器。
+printf '%s\n' "$(python3 "$HERE/tools/sf_patch.py" --protocol)" > "$MOD/proto"
+python3 "$HERE/tools/sf_patch.py" --shader-sha > "$MOD/shader.sha256"
 
 : > "$MOD/mount.list"
 i=0

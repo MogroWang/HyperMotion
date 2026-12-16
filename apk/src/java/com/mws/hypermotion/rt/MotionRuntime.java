@@ -44,6 +44,22 @@ public final class MotionRuntime {
     private static final String PROP_SF_PATCHED = "persist.hypermotion.sf";
 
     /**
+     * 变形着色器协议版本，也就是 {@link #PROP_SF_PATCHED} 必须等于的值才算「新版补丁实测在位」。
+     *
+     * <p>为什么是属性值而不是 0/1：旧版脚本在挂载完就写 1（而且只看哈希就当作验证通过 ——
+     * 那并不证明 SurfaceFlinger 真的映射了补丁版）。新版脚本 post-fs-data 只挂载、不写属性，
+     * 由 service.sh 核对运行中 SurfaceFlinger 的映射（设备号 + inode）之后才写 2。所以：
+     * <ul>
+     *   <li>读到 {@code 2}：新版协议补丁已被实测映射 → 才允许 {@code setStretchEffect} 写变形；</li>
+     *   <li>读到 {@code 1}：旧版补丁（旧协议，着色器不认行打包编码）→ 拒绝，保持安全降级；</li>
+     *   <li>读到 {@code 0} 或其它：未确认 / 已卸载 / 挂载失败 → 不发。</li>
+     * </ul>
+     * 数字必须与 {@code ui/SfPatchManager.PROTOCOL}、{@code core/GeniePacket}（着色器协议 2）、
+     * 模块脚本里的 {@code PROTO=2} 一致。
+     */
+    private static final String SF_PROTOCOL = "2";
+
+    /**
      * 轮询「设置页有没有请求重启本进程」的间隔。
      *
      * <p>这里<b>不再</b>把诊断写进远程设置：注入进程拿到的 {@code getRemotePreferences()}
@@ -63,7 +79,14 @@ public final class MotionRuntime {
     private final FrameDriver driver;
     private final MotionClock clock;
     private final MotionSpec spec = new MotionSpec();
-    private final boolean patchedCompositor;
+    /**
+     * 补丁是否「已确认新版协议且在位」。非 final：service.sh 在开机约 1 分钟后才激活属性，
+     * 而桌面 / system_server 进程通常早于它启动；每 2 秒的 applyPrefs 会重读一次。
+     */
+    private volatile boolean patchedCompositor;
+    /** 最近一次读到的属性原值（诊断用）。 */
+    private volatile String sfPropValue = "0";
+    private volatile boolean sfPatchLogged;
     /** system_server 里 Resources.getSystem() 的显示尺寸可能是 0 或早期默认值，运行中会刷新。 */
     private float viewportW;
     private float viewportH;
@@ -110,7 +133,7 @@ public final class MotionRuntime {
         this.diagBase = diagBase(kind);
         this.hyperOs = readProp("ro.mi.os.version.name", readProp("ro.miui.ui.version.name", ""));
         this.clock = new MotionClock(8_333_333L, 250_000_000L);
-        this.patchedCompositor = "1".equals(readProp(PROP_SF_PATCHED, "0"));
+        refreshPatchedCompositor(true);
         DisplayMetrics dm = displayMetrics();
         boolean dmOk = dm != null && dm.widthPixels > 1 && dm.heightPixels > 1;
         this.viewportW = dmOk ? dm.widthPixels : 1080f;
@@ -261,7 +284,7 @@ public final class MotionRuntime {
                     + (instance.prefs.enabled() ? "开" : "关") + "，加法偏移 "
                     + (instance.additiveOn() ? "开" : "关")
                     + "，接管 " + (instance.takeoverOn() ? "开" : "关")
-                    + "，变形 " + (instance.genieOn() ? "开" : "关（合成器未打补丁）") + "）");
+                    + "，变形 " + (instance.genieOn() ? "开" : instance.genieOffReason()) + "）");
             if (!instance.isHyperOs()) {
                 HLog.w("这台设备不像 HyperOS（ro.mi.os.version.name 读不到），功能可能无效");
             }
@@ -309,9 +332,48 @@ public final class MotionRuntime {
         return prefs.enabled() && prefs.genie() && patchedCompositor;
     }
 
-    /** 打过补丁的合成器是否在位（由配套的 ksu 模块写系统属性）。 */
+    /** 打过补丁的合成器是否在位且是新协议（由配套的 ksu 模块实测确认后写系统属性）。 */
     public boolean patchedCompositor() {
         return patchedCompositor;
+    }
+
+    /**
+     * 重读补丁激活属性。属性值 = 着色器协议号，见 {@link #SF_PROTOCOL}。
+     *
+     * <p>每 2 秒跟着设置一起读一次；读属性是内存操作，不碰文件。状态切换时打一行日志，
+     * 方便诊断「开机后变形一会儿自己好了」或「装了新补丁还是不动」。
+     */
+    private void refreshPatchedCompositor(boolean force) {
+        String v = readProp(PROP_SF_PATCHED, "0");
+        // A persistent property alone can survive module removal or a skipped boot script.
+        boolean on = SF_PROTOCOL.equals(v) && SF_PROTOCOL.equals(readProp("sys.hypermotion.sf", "0"));
+        boolean changed = on != patchedCompositor;
+        sfPropValue = v;
+        patchedCompositor = on;
+        if (changed || force || !sfPatchLogged) {
+            sfPatchLogged = true;
+            if (on) {
+                HLog.i("变形着色器补丁：协议 " + SF_PROTOCOL + " 已确认映射，允许发送变形参数");
+            } else if ("1".equals(v)) {
+                HLog.w("变形着色器补丁：检测到旧版补丁（协议 1），新版运行时不往它写变形参数"
+                        + "（安全降级：位置 / 缩放 / 接管照常，只是没有变形形状）。"
+                        + "请用新版「一键安装 / 更新补丁」重新生成并重启手机");
+            } else {
+                HLog.i("变形着色器补丁未激活（" + PROP_SF_PATCHED + "=" + v
+                        + "）：变形不写入；若刚装好补丁，等开机校验（约 1 分钟）后再试");
+            }
+        }
+    }
+
+    /** 变形为什么关着（一行，给装入日志与诊断页）。 */
+    private String genieOffReason() {
+        if (!prefs.genie()) {
+            return "关（设置）";
+        }
+        if ("1".equals(sfPropValue)) {
+            return "关（旧版补丁协议 1，需重新安装）";
+        }
+        return "关（合成器补丁未确认映射）";
     }
 
     /** 当前运动时钟 τ，纳秒。所有弹簧都用它求值。 */
@@ -457,6 +519,7 @@ public final class MotionRuntime {
         refreshAnimationScales(false);
         layerWatch.setAdditive(on && prefs.additive());
         layerWatch.setTakeover(on && prefs.takeover() && animScalesNormal);
+        refreshPatchedCompositor(false);
         layerWatch.setGenie(on && prefs.genie() && patchedCompositor);
         layerWatch.setShapeProcess(true);
         HLog.setVerbose(prefs.verbose());
@@ -632,7 +695,9 @@ public final class MotionRuntime {
                 .append(degraded ? "（已降级：" + degradedReason + "）" : "")
                 .append("｜setMatrix ").append(Sf.hasSetMatrix() ? "可用" : "不可用")
                 .append("｜stretch ").append(Sf.hasStretchEffect() ? "可用" : "不可用")
-                .append("｜合成器补丁 ").append(patchedCompositor ? "在位" : "未检测到")
+                .append("｜合成器补丁 ")
+                .append(patchedCompositor ? "在位（协议 " + SF_PROTOCOL + " 已确认映射）"
+                        : "未确认（属性=" + sfPropValue + "）")
                 .append('\n').append(animationSummary());
         return b.toString();
     }

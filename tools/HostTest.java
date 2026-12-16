@@ -956,15 +956,16 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
                 ShaderPatch.missingUniforms(minSksl));
         check("缺 uniform 会报出来",
                 ShaderPatch.missingUniforms("uniform float x;").contains("uContentTexture"));
-        check("genie 着色器：带标记判断与方向（uScrollX/uOverscrollY）",
-                minSksl.contains("12345.0") && minSksl.contains("uScrollX")
-                        && minSksl.contains("uOverscrollY"));
-        String sfGenieSrc = readText("apk/src/java/com/mws/hypermotion/rt/Sf.java");
-        check("setGenie 编码：视口非零 + -12345 标记 + maxAmount 非零占位",
-                sfGenieSrc.contains("-12345f * viewportW")
-                        && sfGenieSrc.contains("viewportW, viewportH,")
-                        && sfGenieSrc.contains("-1f, 1f")
-                        && sfGenieSrc.contains("!(viewportW > 1f)"));
+        check("空声明也要拒绝", !ShaderPatch.missingUniforms("half4 main(){}").isEmpty());
+        for (int j = 1; j <= 100; j++) {
+            float w = j / 100f, encodedCenter = .4f * (1 - w);
+            double packed = (GeniePacket.row(w, encodedCenter) - 2.) * 4194304.;
+            near("双端编码宽度", Math.floor(packed / 2048.) / 2047., Math.max(.02, w), .0003);
+            near("双端编码中心", (packed % 2048 - 1024) / 2048., encodedCenter, .0003);
+        }
+        check("异常输入不发送", Float.isNaN(GeniePacket.row(Float.NaN, 0)));
+        near("左边缘和缩放", GeniePacket.left(12, 1), 12 - 576 * 16384, 0.01);
+        near("上边缘和圆角", GeniePacket.top(8, 12), 8 + 12 * 16384, 0.01);
         check("折叠只去空白不做别的", "a\nb\n".equals(ShaderPatch.minify("a\r\n//c\n  b  \n")));
         check("空输入不炸", ShaderPatch.minify(null).length() == 0);
 
@@ -973,10 +974,11 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
                         .equals(ShaderPatch.sha256(new byte[0])));
 
         StringBuilder fake = new StringBuilder();
-        fake.append("uniform shader uContentTexture;\n")
-                .append("uniform float uMaxStretchIntensity;\n")
-                .append("uniform float uOverscrollX;\n")
-                .append("uniform float uDistanceStretchedX;\n");
+        for (String uniform : ShaderPatch.REQUIRED_UNIFORMS) {
+            fake.append("uniform ").append(uniform.equals("uContentTexture") ? "shader " : "float ")
+                    .append(uniform).append(";\n");
+        }
+        fake.append("half4 main(float2 p) { return uContentTexture.eval(p); }\n");
         for (int i = 0; i < 600; i++) {
             fake.append("float pad").append(i).append(" = 0.0;\n");
         }
@@ -1002,6 +1004,7 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
         check("补丁后 SHA-256 一致",
                 okPatch.ok && ShaderPatch.sha256(okPatch.patched).equals(okPatch.patchedSha256)
                         && ShaderPatch.sha256(blob).equals(okPatch.stockSha256));
+        check("拒绝把已打补丁的二进制当成原厂", okPatch.ok && !ShaderPatch.patch(okPatch.patched, realSksl).ok);
         boolean zeroTail = okPatch.ok;
         if (zeroTail) {
             for (int i = 36 + okPatch.replacementLength; i < 36 + stock.length; i++) {
@@ -1050,32 +1053,23 @@ eq.start(d, -lambda * d, 0.0, 0L, 2 * Math.PI / lambda, 1.0);
                 ShapeCurve.shrinkProgress(0.01f, true, 1f, 1f, 1080f, 2400f) > 0.999f);
 
         ShapeCurve.Shape sh = new ShapeCurve.Shape();
-        check("进度太小不画", !ShapeCurve.compute(ShapeCurve.MIN_P, true, 0f, 48f, sh));
-        check("进度太大不画", !ShapeCurve.compute(ShapeCurve.MAX_P, true, 0f, 48f, sh));
-        check("进度恰在 MIN 边界不画（要严格大于）", !ShapeCurve.compute(0.01f, true, 0f, 48f, sh));
-        check("图标在下：顶宽 1，底行收窄，blend=+1",
-                ShapeCurve.compute(0.5f, true, 0f, 48f, sh) && sh.active
-                        && sh.wTop == 1f && Math.abs(sh.wBottom - 0.5f) < 1e-6
-                        && sh.blend == 1f && sh.cTop == 0f && sh.cBottom == 0f);
-        near("圆角随进度给（48px × (0.45+0.35p)）", sh.radius, 30.0f, 1e-4);
-        check("图标在上：顶行收窄，底宽 1，blend=-1",
-                ShapeCurve.compute(0.5f, false, 0f, 48f, sh) && sh.active
-                        && Math.abs(sh.wTop - 0.5f) < 1e-6 && sh.wBottom == 1f
-                        && sh.blend == -1f);
-        float midNarrow;
-        ShapeCurve.compute(0.5f, false, 0f, 48f, sh);
-        midNarrow = sh.wTop;
-        ShapeCurve.compute(0.25f, false, 0f, 48f, sh);
-        float earlyNarrow = sh.wTop;
-        check("中途（p=0.5）比起步（p=0.25）收得更窄",
-                midNarrow < earlyNarrow && earlyNarrow < 1f,
-                String.format("mid=%.3f early=%.3f", midNarrow, earlyNarrow));
-        ShapeCurve.compute(0.5f, false, 6000f, 48f, sh);
-        check("速度更快收得更窄（跟手增益），但不窄于 0.28",
-                sh.wTop < midNarrow && sh.wTop >= 0.28f,
-                String.format("fast=%.3f", sh.wTop));
-        ShapeCurve.compute(0.5f, true, 0f, 0f, sh);
-        check("没有圆角上限时半径为 0", sh.radius == 0f);
+        check("全屏与图标不变形", !ShapeCurve.compute(ShapeCurve.MIN_P, true, 1, 0, 48, sh)
+                && !ShapeCurve.compute(ShapeCurve.MAX_P, false, 1, 0, 48, sh));
+        for (boolean open : new boolean[]{true, false}) {
+            for (double directionG : new double[]{-.75, 1}) {
+                check("开关近端收窄、中心向右", ShapeCurve.compute(.5f, open, directionG, .3, 48, sh)
+                        && (sh.wTop - sh.wBottom) * directionG > .1
+                        && (sh.cBottom - sh.cTop) * directionG > 0 && sh.radius > 0);
+                for (int j = 1; j < 100; j++) {
+                    if (!ShapeCurve.compute(j / 100f, open, directionG, -.4, 0, sh)) continue;
+                    check("全程不越界", sh.radius == 0 && sh.wTop >= .28 && sh.wBottom >= .28
+                            && sh.wTop + 2 * Math.abs(sh.cTop) <= 1.0001
+                            && sh.wBottom + 2 * Math.abs(sh.cBottom) <= 1.0001);
+                }
+            }
+        }
+        check("中间图标无宽差", ShapeCurve.compute(.5f, false, 0, 0, 0, sh)
+                && Math.abs(sh.wTop - sh.wBottom) < .0001);
         ShapeCurve.Shape reset = new ShapeCurve.Shape();
         reset.wTop = 0.2f;
         reset.reset();

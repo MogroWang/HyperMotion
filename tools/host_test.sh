@@ -40,6 +40,13 @@ echo "== 2. 编译并运行断言 =="
 # fakes 包里是假的事务类型（必须叫 SurfaceControl / Matrix / Rect，分类表按简单名匹配）。
 javac -nowarn -cp "$OUT/core" -d "$OUT/test" "$HERE/HostTest.java" "$HERE"/fakes/*.java
 java -cp "$OUT/core:$OUT/test" HostTest
+javac -nowarn --release 8 -cp "$OUT/core" -d "$OUT/test" "$HERE/DemoTest.java"
+java -ea -cp "$OUT/core:$OUT/test" DemoTest
+
+# Execute production runtime code against a small recording transaction, never packaged.
+javac -nowarn --release 8 -cp "$OUT/core" -d "$OUT/test" "$HERE"/runtime_test/*.java \
+  "$PKG"/rt/{Sf,Takeover,Additive,LayerWatch}.java
+java -ea -cp "$OUT/core:$OUT/test" com.mws.hypermotion.rt.RuntimeTest
 
 if [ "${1:-}" != "--java" ]; then
   echo

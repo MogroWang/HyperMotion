@@ -5,8 +5,9 @@
   与 ksu-hypermotion/ 根目录的模块脚本完全同一份（host_test.sh 会逐个 cmp）。
 
 APK 在手机上读本机原厂 /system/bin/surfaceflinger、用 core/ShaderPatch 打着色器，
-再把这些脚本写成 /data/adb/modules/hypermotion_sf/ 模块目录。改脚本或着色器时，
-两边必须同步。
+再把这些脚本写成 /data/adb/modules/hypermotion_sf/ 模块目录，并写入 proto（着色器协议版本 2）
+与 shader.sha256。系统属性 persist.hypermotion.sf 的值 = 已通过开机映射校验的协议号；
+运行时只在该值与本次开机的 sys.hypermotion.sf 同为 2 时才发变形参数。改脚本或着色器时，两边必须同步。
 
 libxposed API 102 的入口不在这里：见同级的 src/resources/META-INF/xposed/
 java_init.list / scope.list / module.prop。不要放 assets/xposed_init ——

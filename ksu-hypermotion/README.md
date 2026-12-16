@@ -51,26 +51,53 @@ adb shell su -c 'ksud module install /data/local/tmp/hypermotion_sf.zip'
 adb reboot
 ```
 
-## 三道保险
+## 着色器协议与激活
 
-`post-fs-data.sh` 每次开机先核对 SHA-256，任何一道不过就保持原厂：
+模块目录里有两个协议文件，由安装器（设置页一键安装或 `build.sh`）写入：
+
+- `proto`：着色器协议版本，现在是 **2**（`core/GeniePacket` 的行打包编码）。
+- `shader.sha256`：装进去的那份着色器（去注释后）的 SHA-256，设置页用它判断补丁是不是旧版。
+
+`persist.hypermotion.sf` 和本次开机才有效的 `sys.hypermotion.sf` 必须同时为 2，避免沿用上次启动的结果：
+
+| 属性值 | 含义 | 新版 APK 的行为 |
+|---|---|---|
+| `2` | 新版协议补丁已被 `service.sh` 实测确认：运行中的 SurfaceFlinger 映射了它 | 发变形参数 |
+| `1` | 旧版脚本写的「已挂载」——只证明挂载在，没验证映射 | 拒绝，安全降级（位置 / 缩放 / 接管照常，只是没有变形） |
+| 其它 / `0` | 未确认、已卸载、挂载失败 | 不发 |
+
+旧版 APK 只认 `1`，所以它看到新版补丁写的 `2` 也不会发变形参数。两个方向都拒绝错配。
+
+## 三道保险 + 一次验证
+
+`post-fs-data.sh` 每次开机先核对 SHA-256 与协议，任何一道不过就保持原厂：
 
 1. `/data/adb/hypermotion_sf/disable` 存在（用户关掉了，或上次自动退回）。
-2. `/data/adb/hypermotion_sf/pending` 还在 ⇒ 上一次打过补丁的开机**没走完**（SurfaceFlinger
-   起来后没撑过 60 s），本次直接退回原厂。
-3. 本机 surfaceflinger 的 SHA-256 与构建时记录的不一致（OTA 过）。
+2. `/data/adb/hypermotion_sf/pending` 还在 ⇒ 上一次打过补丁的开机**没走完**，本次直接退回原厂。
+3. 本机 surfaceflinger 的 SHA-256 与构建时记录的不一致（OTA 过）；`proto` 不是脚本里的
+   `PROTO`（旧协议补丁）；`mount.list` 里同一目标出现多次。
 
-`service.sh` 在 `sys.boot_completed=1` 之后再等 60 s，确认 `pidof surfaceflinger` 存在，
-才清掉 `pending`。
+`post-fs-data.sh` 挂载后**不激活**属性（保持 0），只写 `pending` 与 `staged`。`service.sh` 在
+`sys.boot_completed=1` 之后等 SurfaceFlinger 起来（最多 60 s）再等 60 s，然后逐项确认：
+
+- `staged` 等于当前协议（这次开机确实通过了挂载校验）；`disable` 没有被写；`mount.list` 至少一项；
+- 目标路径的字节仍是补丁版；
+- `/proc/<pid>/maps` 里有一行路径是目标路径**或**模块里的源路径（bind 挂载下两种都可能），
+  **设备号 + inode** 等于目标路径挂载后的 inode —— 这才证明运行中的 SurfaceFlinger 映射的是
+  那份补丁版，而不是原厂或别的模块盖住的文件。
+
+全部通过才写入并回读两个属性 并清掉 `pending` / `staged`。任何一项不过就
+写 `disable`、清 `staged`、属性回 0（退回原厂，下次开机不再挂载）。
+
+`/data` 的 `nosuid` 不整盘 remount：只对 `/system/bin/surfaceflinger` 那一条 bind 挂载单独
+去掉 `nosuid`，并在 `/proc/self/mounts` 里确认生效，做不到就撤销挂载、保持原厂。
 
 日志：`/data/adb/hypermotion_sf/log`。手动关掉：`touch /data/adb/hypermotion_sf/disable`，
 下次开机生效；打开：删掉那个文件。
 
 ## 两个已知的坑（都踩过）
 
-- `/data` 是 `nosuid`，init 从那里 exec surfaceflinger 会被 SELinux 拒（`execute_no_trans`），
-  SF 根本起不来。所以挂载点要 `mount -o remount,suid /data`，并且要用 toybox 的 `mount` ——
-  busybox 的 remount 在 post-fs-data 阶段会失败。
+- 禁止把整个 `/data` 重新挂为 `suid`。单个文件的挂载验证失败就保留原厂。
 - 不要在开机后热重启 SurfaceFlinger：`ctl.restart surfaceflinger` 会连带重启 zygote，
   反复几次会让 Zygisk 自己停掉，模块的 hook 也就跟着没了。
 
@@ -80,4 +107,4 @@ adb reboot
 的字段语义推出来的假设，需要在目标固件上核对；另外这段文本能不能塞进原厂那个字符串槽，
 取决于固件。塞不下时 `sf_patch.py` 会明确拒绝并给出差多少字节。
 
-**不打这个模块也完全能用 HyperMotion.apk** —— 只是窗口以矩形飞行，没有「倒进图标」的形状。
+**不装补丁也能用应用内演示** —— 只是窗口以矩形飞行，没有「倒进图标」的形状。

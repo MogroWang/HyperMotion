@@ -61,6 +61,7 @@ public final class LayerWatch {
         boolean useCrop;
         float m0CropL;
         float m0CropT;
+        boolean useRight, useBottom;
         boolean valid;
     }
 
@@ -103,6 +104,7 @@ public final class LayerWatch {
         long prevReal;
         /** 变形覆盖层：这个图层当前是否被写过 setStretchEffect（要负责清掉）。 */
         boolean shapeOn;
+        boolean opening;
         /** 上一次算出的收进进度，用来从「变小」判断这是打开过渡（不是松手）。 */
         float lastShapeP;
         /** 打开过渡的变形窗口截止时刻（真实纳秒）。 */
@@ -175,11 +177,10 @@ public final class LayerWatch {
 
     /** setMatrix 的改写结果。 */
     public static final class Patch {
-        public float[] float9;
         public Matrix matrix;
     }
 
-    /** 一次写入的目标：哪个图层、哪个 SurfaceControl、哪个事务。复用同一个实例，不每帧分配。 */
+    /** 一次写入的目标：哪个图层、哪个 SurfaceControl、哪个事务。每次拦截独立，不能跨 Binder 线程共享。 */
     public static final class Target {
         public long id;
         public SurfaceControl sc;
@@ -203,12 +204,9 @@ public final class LayerWatch {
     private final Additive offset = new Additive();
     private final Takeover takeover = new Takeover();
     private final Pending pending = new Pending();
-    private final Patch patch = new Patch();
-    /** 读矩阵用的复用缓冲：system_server 里这个方法每帧被调很多次，不该每次都分配。 */
-    private final float[] scratch = new float[9];
-
     private Prefs prefs;
     private MotionSpec spec;
+    private boolean cropOffset;
     private boolean additiveOn = true;
     private boolean takeoverOn;
     private boolean genieOn;
@@ -362,6 +360,14 @@ public final class LayerWatch {
         noteWrite(real);
         if (crop == null) {
             cropNulls++;
+            Track prev = tracks.get(id);
+            if (prev != null) {
+                prev.hasCrop = false;
+                prev.cropL = prev.cropT = prev.cropR = prev.cropB = 0;
+                prev.fitCropL.reset(); prev.fitCropT.reset();
+                prev.fitCropR.reset(); prev.fitCropB.reset();
+                prev.lastWriteReal = real;
+            }
             return;
         }
         int cw0 = crop.right - crop.left;
@@ -436,10 +442,11 @@ public final class LayerWatch {
      * 的通道从矩阵换成了裁剪。
      */
     private void inferRelease(long real, long tau) {
+        if (!additiveOn || takeover.active() || pending.valid || offset.active()) return;
         Track best = null;
         double bestSpeed = 0;
         for (Track t : tracks.values()) {
-            if (!t.hasCrop) {
+            if (!t.hasCrop || real - t.lastWriteReal > 200_000_000L || isChromeLayer(Sf.layerName(t.sc))) {
                 continue;
             }
             double speed = t.cropSpeed();
@@ -459,7 +466,8 @@ public final class LayerWatch {
         double cap = 2_500;
         double vx = clamp(vl * gain, -cap, cap);
         double vy = clamp(vt * gain, -cap, cap);
-        offset.begin(real, best.id, vx, vy, 0, 0, 0, response);
+        cropOffset = true;
+        offset.begin(tau, best.id, vx, vy, 0, 0, 0, response);
         offset.tag("crop");
         inferred++;
         corrections++;
@@ -484,7 +492,22 @@ public final class LayerWatch {
                            long real) {
         geometryWrites++;
         lastGeometryReal = real;
-        if (dst != null && src != null && src.width() > 0) {
+        if (dst != null && src != null && !src.isEmpty() && !dst.isEmpty()) {
+            noteWrite(real);
+            Track t = track(id, real);
+            t.prevScale = t.scale;
+            t.scale = (float) dst.width() / src.width();
+            t.x = dst.left - src.left * t.scale;
+            t.y = dst.top - src.top * t.scale;
+            t.hasCrop = true;
+            t.cropL = src.left; t.cropR = src.right;
+            t.cropT = src.top; t.cropB = src.bottom;
+            t.maxCropW = Math.max(t.maxCropW, src.width());
+            t.maxCropH = Math.max(t.maxCropH, src.height());
+            t.lastWriteReal = real;
+            t.hasWrite = true;
+            bumpRecent(t, real);
+            t.sample(real);
             float scale = (float) dst.width() / src.width();
             HLog.v(String.format("setGeometry #%d scale=%.3f dst=(%d, %d, %d, %d)",
                     id, scale, dst.left, dst.top, dst.right, dst.bottom));
@@ -511,31 +534,15 @@ public final class LayerWatch {
 
     // ---------------------------------------------------------------- 观测
 
-    /** 读一个矩阵的 9 个分量。 */
-    private void values(Matrix m) {
-        if (m != null) {
-            m.getValues(scratch);
-        }
-    }
-
     public void onMatrix(long id, Matrix matrix, float[] float9, long real, long tau) {
         writes++;
         matrixWrites++;
         noteWrite(real);
         Track t = track(id, real);
-        float sx;
-        float px;
-        float py;
-        if (float9 != null && float9.length >= 9) {
-            sx = float9[0];
-            px = float9[2];
-            py = float9[5];
-        } else {
-            values(matrix);
-            sx = scratch[0];
-            px = scratch[2];
-            py = scratch[5];
-        }
+        // setMatrix(sc, Matrix, float[]) writes into the array, never reads it.
+        float[] values = new float[9];
+        matrix.getValues(values);
+        float sx = values[0], px = values[2], py = values[5];
         t.prevScale = t.scale;
         t.scale = sx;
         t.x = px;
@@ -589,7 +596,13 @@ public final class LayerWatch {
      */
     public void onMatrix4(long id, float dsdx, float dtdx, float dtdy, float dsdy,
                           long real, long tau) {
+        matrixWrites++;
+        observeScale(id, dsdx, real, tau);
+    }
+
+    private void observeScale(long id, float dsdx, long real, long tau) {
         writes++;
+        noteWrite(real);
         Track t = track(id, real);
         t.prevScale = t.scale;
         t.scale = dsdx;
@@ -606,7 +619,8 @@ public final class LayerWatch {
 
     /** 观察 {@code setScale(sc, sx, sy)}（API 33 起的公开方法，同样会改几何）。 */
     public void onScale(long id, float sx, float sy, long real, long tau) {
-        onMatrix4(id, sx, 0f, 0f, sy, real, tau);
+        scaleWrites++;
+        observeScale(id, sx, real, tau);
     }
 
     private void bumpRecent(Track t, long real) {
@@ -646,105 +660,34 @@ public final class LayerWatch {
 
     // ---------------------------------------------------------------- 改写
 
-    /** 写之前：把上一段接管留下的 stretch 效果显式清掉（写进同一个事务）。 */
-    private void clearIfNeeded(Target target) {
-        if (!takeover.needsClear() || target.tx == null || target.sc == null) {
-            return;
-        }
-        if (target.id != takeover.clearLayerId()) {
-            return;
-        }
-        if (Sf.clearStretch(target.tx, target.sc)) {
-            takeover.cleared();
-            HLog.v("已清除图层 #" + target.id + " 上的变形参数");
-        }
-    }
-
     /** 改写 setMatrix 的参数。返回 null 表示不动。 */
     public Patch patchMatrix(Target target, Matrix matrix, float[] float9, long tau) {
         long id = target.id;
-        Track t = tracks.get(id);
-        if (t == null) {
-            return null;
-        }
-        clearIfNeeded(target);
-        // 接管优先：整段矩阵由我们给。
-        if (takeover.isFor(id)) {
-            takeover.evaluate(tau);
-            float s = takeover.scaleValue();
-            float x = takeover.txValue();
-            float y = takeover.tyValue();
-            if (genieOn && takeover.genieReady() && target.tx != null && target.sc != null) {
-                if (takeover.writeGenie(target.tx, target.sc)) {
-                    genieWrites++;
-                }
-            }
-            if (float9 != null && float9.length >= 9) {
-                float[] copy = float9.clone();
-                copy[0] = s;
-                copy[2] = x;
-                copy[4] = s;
-                copy[5] = y;
-                patch.float9 = copy;
-                patch.matrix = null;
-                return patch;
-            }
-            float[] v = new float[9];
-            values(matrix);
-            System.arraycopy(scratch, 0, v, 0, 9);
-            v[0] = s;
-            v[2] = x;
-            v[4] = s;
-            v[5] = y;
-            Matrix m = new Matrix();
-            m.setValues(v);
-            patch.matrix = m;
-            patch.float9 = null;
-            return patch;
-        }
-
-        if (!additiveOn || !offset.isFor(id)) {
-            return null;
-        }
-        float dx = offset.dx();
-        float dy = offset.dy();
-        float sx = offset.scaleX();
-        float sy = offset.scaleY();
-        if (Math.abs(dx) < 0.02f && Math.abs(dy) < 0.02f
-                && Math.abs(sx - 1f) < 1e-4f && Math.abs(sy - 1f) < 1e-4f) {
-            return null;
-        }
-        if (float9 != null && float9.length >= 9) {
-            float[] copy = float9.clone();
-            copy[0] *= sx;
-            copy[4] *= sy;
-            copy[2] += dx;
-            copy[5] += dy;
-            patch.float9 = copy;
-            patch.matrix = null;
-            return patch;
-        }
+        boolean own = takeover.isFor(id);
+        if (!own && (!additiveOn || cropOffset || !offset.isFor(id))) return null;
         float[] v = new float[9];
-        values(matrix);
-        System.arraycopy(scratch, 0, v, 0, 9);
-        v[0] *= sx;
-        v[4] *= sy;
-        v[2] += dx;
-        v[5] += dy;
-        Matrix m = new Matrix();
-        m.setValues(v);
-        patch.matrix = m;
-        patch.float9 = null;
+        matrix.getValues(v);
+        if (own) {
+            takeover.evaluate(tau);
+            v[0] = v[4] = takeover.scaleValue();
+            v[2] = takeover.txValue();
+            v[5] = takeover.tyValue();
+        } else {
+            v[0] *= offset.scaleX(); v[4] *= offset.scaleY();
+            v[2] += offset.dx(); v[5] += offset.dy();
+        }
+        Patch patch = new Patch();
+        patch.matrix = new Matrix();
+        patch.matrix.setValues(v);
         return patch;
     }
 
     public float[] patchPosition(Target target, float x, float y) {
         long id = target.id;
-        clearIfNeeded(target);
         if (takeover.isFor(id)) {
             return new float[]{takeover.txValue(), takeover.tyValue()};
         }
-        if (!additiveOn || !offset.isFor(id)) {
+        if (!additiveOn || cropOffset || !offset.isFor(id)) {
             return null;
         }
         float dx = offset.dx();
@@ -757,8 +700,7 @@ public final class LayerWatch {
 
     public float patchAlpha(Target target, float a) {
         long id = target.id;
-        clearIfNeeded(target);
-        if (!additiveOn || !offset.isFor(id)) {
+        if (!additiveOn || cropOffset || !offset.isFor(id)) {
             return a;
         }
         float v = a * offset.alphaMul();
@@ -777,17 +719,12 @@ public final class LayerWatch {
         if (tracks.get(id) == null) {
             return null;
         }
-        clearIfNeeded(target);
         if (takeover.isFor(id)) {
             takeover.evaluate(tau);
             float s = takeover.scaleValue();
-            if (genieOn && takeover.genieReady() && target.tx != null && target.sc != null
-                    && takeover.writeGenie(target.tx, target.sc)) {
-                genieWrites++;
-            }
             return new float[]{s, 0f, 0f, s};
         }
-        if (!additiveOn || !offset.isFor(id)) {
+        if (!additiveOn || cropOffset || !offset.isFor(id)) {
             return null;
         }
         float sx = offset.scaleX();
@@ -812,8 +749,7 @@ public final class LayerWatch {
             return null;
         }
         long id = target.id;
-        clearIfNeeded(target);
-        if (!additiveOn || !offset.isFor(id)) {
+        if (!additiveOn || !cropOffset || !offset.isFor(id)) {
             return null;
         }
         float dx = offset.dx();
@@ -840,8 +776,7 @@ public final class LayerWatch {
             return null;
         }
         long id = target.id;
-        clearIfNeeded(target);
-        if (!additiveOn || !offset.isFor(id)) {
+        if (!additiveOn || cropOffset || !offset.isFor(id)) {
             return null;
         }
         float dx = offset.dx();
@@ -861,17 +796,12 @@ public final class LayerWatch {
         if (tracks.get(id) == null) {
             return null;
         }
-        clearIfNeeded(target);
         if (takeover.isFor(id)) {
             takeover.evaluate(tau);
             float s = takeover.scaleValue();
-            if (genieOn && takeover.genieReady() && target.tx != null && target.sc != null
-                    && takeover.writeGenie(target.tx, target.sc)) {
-                genieWrites++;
-            }
             return new float[]{s, s};
         }
-        if (!additiveOn || !offset.isFor(id)) {
+        if (!additiveOn || cropOffset || !offset.isFor(id)) {
             return null;
         }
         float ox = offset.scaleX();
@@ -935,8 +865,10 @@ public final class LayerWatch {
         pending.m0y = hot.y;
         pending.m0scale = hot.scale;
         pending.useCrop = useCrop;
-        pending.m0CropL = hot.cropL;
-        pending.m0CropT = hot.cropT;
+        pending.useRight = Math.abs(hot.cropRv()) > Math.abs(hot.cropLv());
+        pending.useBottom = Math.abs(hot.cropBv()) > Math.abs(hot.cropTv());
+        pending.m0CropL = pending.useRight ? hot.cropR : hot.cropL;
+        pending.m0CropT = pending.useBottom ? hot.cropB : hot.cropT;
         // 阈值别定太高：一个缓慢的上滑也可能只有 200 px/s，那同样需要交接。
         pending.valid = Math.abs(vx) > 40 || Math.abs(vy) > 40 || Math.abs(vs) > 0.01;
         HLog.i(String.format("松手 layer=%d[%s] v=(%.0f, %.0f) px/s vs=%.3f/s s=%.3f a=%.2f 通道=%s 接管=%s",
@@ -953,9 +885,8 @@ public final class LayerWatch {
 
     private void beginTakeover(long id, float s, float x, float y, double vs, double vx, double vy,
                                long tau) {
-        if (spec == null) {
-            return;
-        }
+        Track candidate = tracks.get(id);
+        if (spec == null || candidate == null || isChromeLayer(Sf.layerName(candidate.sc))) return;
         float gain = prefs != null ? prefs.velocityGain() : 1f;
         float speed = prefs != null ? prefs.speed() : 1f;
         takeover.begin(id, s, x, y, vs * gain, vx * gain, vy * gain, tau, spec,
@@ -1048,8 +979,9 @@ public final class LayerWatch {
         if (pending.useCrop) {
             // 裁剪通道：读裁剪左/上边缘在新曲线下走了多少；只写 setCrop 的图层 x/y 不动，
             // 旧实现会在这里判「两帧内没动这个图层」而放弃。
-            double dL = t.cropL - pending.m0CropL;
-            double dT = t.cropT - pending.m0CropT;
+            if (!t.hasCrop) { pending.valid = false; return; }
+            double dL = (pending.useRight ? t.cropR : t.cropL) - pending.m0CropL;
+            double dT = (pending.useBottom ? t.cropB : t.cropT) - pending.m0CropT;
             moved = Math.abs(dL) > 0.5 || Math.abs(dT) > 0.5;
             vRomX = dL / s;
             vRomY = dT / s;
@@ -1082,6 +1014,7 @@ public final class LayerWatch {
         float response = prefs != null ? prefs.effectiveExtraResponse() : 0.28f;
         float gain = prefs != null ? prefs.velocityGain() : 1f;
         String channel = pending.useCrop ? "crop" : "matrix";
+        cropOffset = pending.useCrop;
         offset.tag(channel + " layer=" + id);
         offset.begin(tau, id, dvx * gain, dvy * gain, dvs * gain, dvs * gain, 0.0, response);
         corrections++;
@@ -1113,6 +1046,7 @@ public final class LayerWatch {
             if (visible && t.recentWrites >= LayerPick.MIN_RECENT_WRITES) {
                 speed = Math.max(Math.hypot(t.vx(), t.vy()), t.cropSpeed());
             }
+            if (i >= n) break;
             candidates[i] = new LayerPick.Candidate(t.id, t.recentWrites, speed, visible,
                     t.lastWriteReal);
             byIndex[i] = t;
@@ -1181,7 +1115,7 @@ public final class LayerWatch {
      * 打开过渡里生效。图层重新写回全屏（p→0）或收完（p→0.92）/不可见时写一次清除，绝不留
      * 残留形状。
      */
-    public void applyShape(Target target, long real, long tau) {
+    public synchronized void applyShape(Target target, long real, long tau) {
         shapeCalls++;
         if (target == null) {
             return;
@@ -1189,6 +1123,13 @@ public final class LayerWatch {
         if (target.tx == null || target.sc == null) {
             shapeTxNull++;
             return;
+        }
+        if (!owners.isEmpty()) {
+            for (Long key : new ArrayList<Long>(owners.keySet())) {
+                Track owner = owners.get(key);
+                if (!genieOn || tracks.get(owner.id) != owner || real - owner.lastWriteReal > 400_000_000L)
+                    release(target.tx, key);
+            }
         }
         Track t = tracks.get(target.id);
         if (t == null) {
@@ -1198,6 +1139,8 @@ public final class LayerWatch {
         t.sc = target.sc;
         String targetName = Sf.layerName(target.sc);
         if (isChromeLayer(targetName)) {
+            if (offset.isFor(t.id)) offset.end();
+            if (takeover.isFor(t.id)) takeover.end("桌面或系统层");
             if (t.shapeOn) {
                 clearShape(target, t);
             }
@@ -1236,7 +1179,7 @@ public final class LayerWatch {
                 p = pAlpha;
             }
         }
-        if (t.hasCrop && cropW > 0f && cropH > 0f) {
+        if (t.hasCrop && cropW > 0f && cropH > 0f && t.maxCropW > 0 && t.maxCropH > 0) {
             float rel = (float) Math.sqrt(
                     Math.min(1.0, cropW / t.maxCropW) * Math.min(1.0, cropH / t.maxCropH));
             if (rel < shapeMinRel) {
@@ -1257,7 +1200,20 @@ public final class LayerWatch {
             shapeMaxCropH = t.cropB - t.cropT;
             shapeMaxHasCrop = t.hasCrop;
         }
-        boolean canWrite = genieOn && shapeProcess && !takeover.active();
+        if (genieOn && shapeProcess && t.alpha >= .05f && !t.hasCrop && takeover.isFor(t.id) && takeover.genieReady()
+                && !isLeashName(targetName) && looksLikeAppWindow(targetName)) {
+            takeover.evaluate(tau);
+            if (takeover.writeGenie(target.tx, target.sc)) {
+                for (Long key : new ArrayList<Long>(owners.keySet())) {
+                    if (owners.get(key) == t && key != t.id) release(target.tx, key);
+                }
+                t.shapeOn = true;
+                remember(t, target.sc);
+                genieWrites++;
+                return;
+            }
+        }
+        boolean canWrite = genieOn && shapeProcess && vpW > 1 && vpH > 1;
         if (!canWrite) {
             shapeOff++;
             if (t.shapeOn) {
@@ -1281,7 +1237,8 @@ public final class LayerWatch {
         if (t.lastShapeP > 0f && Math.abs(p - t.lastShapeP) > 0.004f
                 && p > 0.04f && p < 0.9f && t.recentWrites >= 2) {
             t.motionUntilReal = real + 400_000_000L;
-            if (p < t.lastShapeP) {
+            t.opening = p < t.lastShapeP;
+            if (t.opening) {
                 t.openingUntilReal = real + 900_000_000L;
             }
         }
@@ -1290,25 +1247,23 @@ public final class LayerWatch {
                 || (lastReleaseReal > 0 && real - lastReleaseReal < 1_000_000_000L)
                 || real < t.openingUntilReal
                 || real < t.motionUntilReal;
-        boolean degenerateCrop = t.hasCrop && cropW > 0f && cropH > 0f
-                && (cropW < 4f || cropH < 4f);
+        boolean degenerateCrop = t.hasCrop && (cropW < 4f || cropH < 4f);
         boolean visible = t.alpha >= 0.05f && t.scale >= 0.04f && !degenerateCrop;
-        if (visible && p > ShapeCurve.MIN_P && p < ShapeCurve.MAX_P && t.recentWrites >= 2) {
+        if (visible && p > ShapeCurve.MIN_P && p < ShapeCurve.MAX_P && (t.recentWrites >= 2 || t.shapeOn)) {
             shapeInRange++;
             if (activeWindow) {
                 shapeActive++;
                 // 图标 / 终点方向用窗口当前中心近似：在下半屏就按「漏斗下窄」，上半屏反过来。
-                double cy = t.y + t.scale * (t.hasCrop
-                        ? (t.cropT + t.cropB) * 0.5f : viewportH * 0.5f);
-                boolean below = cy >= viewportH * 0.5f;
-                double layerSpeed = Math.max(t.cropSpeed(), Math.hypot(t.vx(), t.vy()));
-                float speed = (float) (layerSpeed + Math.abs(touchVy) * 0.5);
+                double cy = t.y + t.scale * (t.hasCrop ? (t.cropT + t.cropB) * .5 : vpH * .5);
+                double cx = t.x + t.scale * (t.hasCrop ? (t.cropL + t.cropR) * .5 : vpW * .5);
+                boolean below = cy >= vpH * .5;
+                double g = Math.min(1, Math.abs(2 * cy / vpH - 1) / p) * (below ? 1 : -.75);
+                // A centered crop/fade alone contains no information about the icon slot.
+                if (Math.abs(cy - vpH * .5) < 1 && Math.abs(t.y) < 1) g = .65;
                 ShapeCurve.Shape sh = shapeScratch;
-                if (ShapeCurve.compute(p, below, speed, cornerPx, sh)) {
-                    float w = viewportW > 1f ? viewportW : 1080f;
-                    float h = viewportH > 1f ? viewportH : 2400f;
-                    float narrow = below ? sh.wBottom : sh.wTop;
-                    float radiusRatio = sh.radius / Math.min(w, h);
+                if (ShapeCurve.compute(p, t.opening, g, (cx / vpW - .5) / p, cornerPx, sh)) {
+                    float narrow = Math.min(sh.wBottom, sh.wTop);
+                    float radiusRatio = sh.radius / Math.min(vpW, vpH);
                     List<SurfaceControl> drawTargets = shapeTargets(target.sc);
                     if (drawTargets.isEmpty()) {
                         shapeNoTarget++;
@@ -1322,11 +1277,23 @@ public final class LayerWatch {
                         }
                         return;
                     }
+                    for (Long key : new ArrayList<Long>(owners.keySet())) {
+                        if (owners.get(key) != t) continue;
+                        boolean retained = false;
+                        for (SurfaceControl candidate : drawTargets) {
+                            if (Sf.layerId(candidate) == key) retained = true;
+                        }
+                        if (!retained) release(target.tx, key);
+                    }
                     int wrote = 0;
                     String wroteName = "";
                     for (SurfaceControl gsc : drawTargets) {
-                        if (Sf.setGenie(target.tx, gsc, w, h,
-                                narrow, sh.blend, radiusRatio)) {
+                        Track local = tracks.get(Sf.layerId(gsc));
+                        boolean crop = local != null && local.hasCrop;
+                        if (Sf.setGenie(target.tx, gsc, crop ? local.cropL : 0, crop ? local.cropT : 0,
+                                crop ? local.cropR - local.cropL : vpW, crop ? local.cropB - local.cropT : vpH,
+                                sh.wTop, sh.cTop, sh.wBottom, sh.cBottom, sh.blend, sh.radius, t.scale)) {
+                            remember(t, gsc);
                             wrote++;
                             if (wroteName.length() == 0) {
                                 wroteName = Sf.layerName(gsc);
@@ -1388,13 +1355,18 @@ public final class LayerWatch {
      * 的「子层」。LayerSnapshotBuilder 的 eStretchChanged 也不在 AFFECTS_CHILDREN 里，父层的
      * 效果不会动态传下去。所以必须把形状同时写到子层（BFS 最多 4 层，16 个目标）。
      */
-    public void onReparent(SurfaceControl child, SurfaceControl newParent, long real) {
+    public synchronized void onReparent(SurfaceControl.Transaction tx, SurfaceControl child, SurfaceControl newParent, long real) {
         if (child == null) {
             return;
         }
         long cid = Sf.layerId(child);
         if (cid == 0L) {
             return;
+        }
+        // Clear while the old subtree is still identifiable, in this same transaction.
+        if (!owners.isEmpty()) {
+            for (SurfaceControl layer : shapeTargets(child)) release(tx, Sf.layerId(layer));
+            release(tx, cid);
         }
         Long old = shapeParentOf.remove(cid);
         if (old != null) {
@@ -1502,6 +1474,7 @@ public final class LayerWatch {
             }
             ids = next;
         }
+        if (out.isEmpty() && !leash && looksLikeAppWindow(rname)) out.add(root);
         return out;
     }
 
@@ -1567,19 +1540,31 @@ public final class LayerWatch {
         return s.length() > 44 ? s.substring(0, 44) : s;
     }
 
+    // Bounded by tracked roots and the four-target cap. A newer writer supersedes an old one.
+    private final Map<Long, Track> owners = new java.util.HashMap<>();
+    private final Map<Long, SurfaceControl> surfaces = new java.util.HashMap<>();
+
+    private void remember(Track t, SurfaceControl layer) {
+        long id = Sf.layerId(layer);
+        owners.put(id, t);
+        surfaces.put(id, layer);
+    }
+
+    private void release(SurfaceControl.Transaction tx, long key) {
+        SurfaceControl sc = surfaces.get(key);
+        if (sc == null) return;
+        if (sc.isValid() && !Sf.clearStretch(tx, sc)) return;
+        surfaces.remove(key);
+        Track old = owners.remove(key);
+        if (old != null && !owners.containsValue(old)) old.shapeOn = false;
+        shapeClears++;
+    }
+
     private void clearShape(Target target, Track t) {
-        List<SurfaceControl> scs = shapeTargets(target.sc);
-        int n = 0;
-        for (SurfaceControl sc : scs) {
-            if (Sf.clearStretch(target.tx, sc)) {
-                n++;
-            }
+        for (Long key : new ArrayList<Long>(owners.keySet())) {
+            if (owners.get(key) == t) release(target.tx, key);
         }
-        if (n > 0) {
-            shapeClears++;
-            t.shapeOn = false;
-            HLog.i("变形清除 layer=" + target.id + " 层数=" + n);
-        }
+        t.shapeOn = owners.containsValue(t);
     }
 
     // ---------------------------------------------------------------- 每帧
@@ -1672,9 +1657,6 @@ public final class LayerWatch {
         if (takeover.active()) {
             b.append("｜接管中 s=").append(String.format("%.3f", takeover.scaleValue()))
                     .append("（").append(takeover.elapsedMs()).append(" ms）");
-        }
-        if (takeover.needsClear()) {
-            b.append("｜待清除变形 #").append(takeover.clearLayerId());
         }
         return b.toString();
     }

@@ -1,6 +1,7 @@
 package com.mws.hypermotion.rt;
 
 import android.graphics.Matrix;
+import com.mws.hypermotion.core.GeniePacket;
 import android.view.SurfaceControl;
 
 import java.lang.reflect.Field;
@@ -18,6 +19,7 @@ public final class Sf {
     private static Method mSetMatrix;
     private static Method mSetPosition;
     private static Method mSetStretchEffect;
+    private static Method mLayerId;
     private static Field mNativeObject;
     private static Field mName;
     private static boolean probed;
@@ -25,7 +27,7 @@ public final class Sf {
     private Sf() {
     }
 
-    private static void probe() {
+    private static synchronized void probe() {
         if (probed) {
             return;
         }
@@ -51,6 +53,10 @@ public final class Sf {
                     float.class, float.class, float.class, float.class);
         } catch (Throwable ignored) {
             // Android 31 之前没有拉伸效果，genie 变形也就没有载体。
+        }
+        try {
+            mLayerId = SurfaceControl.class.getMethod("getLayerId");
+        } catch (Throwable ignored) {
         }
         try {
             mNativeObject = SurfaceControl.class.getDeclaredField("mNativeObject");
@@ -98,12 +104,18 @@ public final class Sf {
         return mSetStretchEffect != null;
     }
 
-    /** 图层的原生指针，用作身份标识；拿不到时退回 identityHashCode。 */
+    /** 同一图层可有多个 Java / native 包装；优先使用 SF 图层编号，负数空间避免混入指针。 */
     public static long layerId(SurfaceControl sc) {
         if (sc == null) {
             return 0;
         }
         probe();
+        if (mLayerId != null) {
+            try {
+                int id = (Integer) mLayerId.invoke(sc);
+                if (id >= 0) return -1L - id;
+            } catch (Throwable ignored) {}
+        }
         if (mNativeObject != null) {
             try {
                 Object v = mNativeObject.get(sc);
@@ -116,51 +128,22 @@ public final class Sf {
         return System.identityHashCode(sc);
     }
 
-    /**
-     * 调 setStretchEffect 写入 genie 参数。
-     *
-     * <p><b>编码必须与 ksu-hypermotion/sksl/sf_genie.sksl 和 Android 16 的
-     * StretchShaderFactory 完全对齐</b>（旧版传 width=height=0 且假设 maxAmountX/Y 直接进
-     * uniform —— 实际它们不进 shader，还会被 StretchEffect::sanitize() 整个清空，
-     * 表现是「变形帧在涨、画面完全没变化」）：
-     *
-     * <pre>
-     *   width / height  = 视口尺寸（必须 > 0，否则 sanitize 清空）
-     *   vectorX         = 收窄后的宽度比例 narrow（着色器读 uOverscrollX）
-     *   vectorY         = 方向 ±1（着色器读 uOverscrollY：≥0 下窄，&lt;0 上窄；必须非 0 才有 hasEffect）
-     *   maxAmountX / Y  = -1 / 1（只用于通过 sanitize 的非 0 检查；不进 shader uniform）
-     *   mappedChild.left = -12345 × width → uScrollX = -12345 当 genie 标记
-     *   mappedChild.top  = radiusRatio × height → uScrollY = 圆角比例
-     * </pre>
-     *
-     * @param viewportW 视口宽（像素，必须 > 0）
-     * @param viewportH 视口高（像素，必须 > 0）
-     * @param narrow    最窄处宽度比例（0.05..1）
-     * @param blend     > 0 底边收窄（漏斗下窄），< 0 顶边收窄
-     * @param radiusRatio 圆角半径 / min(视口宽, 视口高)
-     */
+    /** Geometry is local to the receiving layer; only six independent floats reach SkSL. */
     public static boolean setGenie(SurfaceControl.Transaction tx, SurfaceControl sc,
-                                   float viewportW, float viewportH,
-                                   float narrow, float blend, float radiusRatio) {
+                                   float left, float top, float w, float h,
+                                   float wt, float ct, float wb, float cb,
+                                   float blend, float radius, float scale) {
         probe();
-        if (mSetStretchEffect == null || tx == null || sc == null) {
-            return false;
-        }
-        if (!(viewportW > 1f) || !(viewportH > 1f)) {
-            return false;
-        }
-        if (!isValid(sc)) {
-            return false;
-        }
-        float d = blend >= 0f ? 1f : -1f;
+        if (mSetStretchEffect == null || tx == null || sc == null || !isValid(sc)
+                || !(w > 1 && h > 1 && w <= 16384 && h <= 16384)
+                || !(Math.abs(left) < 8190 && Math.abs(top) < 8190)
+                || !Float.isFinite(radius) || !(scale > 0 && scale <= 4)) return false;
+        float a = GeniePacket.row(wt, ct), b = GeniePacket.row(wb, cb);
+        if (!Float.isFinite(a) || !Float.isFinite(b)) return false;
+        float l = GeniePacket.left(left, scale), encodedTop = GeniePacket.top(top, radius);
         try {
-            mSetStretchEffect.invoke(tx, sc,
-                    viewportW, viewportH,            // width / height：必须非 0
-                    narrow, d,                       // vectorX / vectorY → uOverscrollX / uOverscrollY
-                    -1f, 1f,                         // maxAmountX / maxAmountY：仅防 sanitize 清空
-                    -12345f * viewportW,             // mappedChild.left → uScrollX = -12345（标记）
-                    radiusRatio * viewportH,         // mappedChild.top → uScrollY
-                    0f, 0f);                         // right / bottom（未用）
+            mSetStretchEffect.invoke(tx, sc, w, h, blend > 0 ? a : -a, b,
+                    1f, 1f, l, encodedTop, l + w, encodedTop + h);
             return true;
         } catch (Throwable t) {
             // 单个子图层句柄失效不应该把整个方法永久关掉（旧代码这里把 mSetStretchEffect 置空，
@@ -191,7 +174,7 @@ public final class Sf {
         }
         try {
             mSetStretchEffect.invoke(tx, sc,
-                    0f, 0f, 1f, 1f, 0f, 0f, 0f, 0f, 0f, 0f);
+                    0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f);
             return true;
         } catch (Throwable t) {
             return false;

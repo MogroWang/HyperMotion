@@ -51,6 +51,11 @@ jobs:
       - name: 引擎断言
         run: ./tools/host_test.sh
 
+      - name: 编译着色器并逐像素验证变形与系统拉伸
+        run: |
+          python3 -m pip install --only-binary=:all: skia-python==144.1
+          python3 tools/render_shader.py
+
       - name: 补丁工具自检
         run: python3 ksu-hypermotion/tools/sf_patch.py --selftest
 

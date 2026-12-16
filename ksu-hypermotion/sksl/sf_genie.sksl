@@ -1,29 +1,4 @@
-// HyperMotion · 窗口变形（genie）着色器（SurfaceFlinger 拉伸着色器替换版）
-//
-// 不能在 SkSL 里自由定义参数打包：Android 16 的 StretchShaderFactory 用固定公式把
-// setStretchEffect(sc, width, height, vecX, vecY, maxX, maxY, l, t, r, b) 算成 uniform：
-//
-//   viewportWidth = width, viewportHeight = height
-//   uOverscrollX = vecX, uOverscrollY = vecY
-//   uScrollX = l / width, uScrollY = t / height
-//   uDistanceStretched* = 1/(1+|vec*|), uDistDiff* = 它 - 1（本 shader 不用）
-//   uMaxStretchIntensity 未绑定（本 shader 不用）
-//
-// 而且 RequestedLayerState 会调用 StretchEffect::sanitize()：
-//   width==0 || height==0 || maxAmountX≈0 || maxAmountY≈0 → 整个效果被清空！
-//
-// 因此 Sf.setGenie 的编码必须与这里严格对应：
-//   width/height          = 视口尺寸（非 0）
-//   maxAmountX/maxAmountY = 非 0 占位（-1 / 1，只为了不被 sanitize 清掉）
-//   uOverscrollX = vecX   = 收窄后的宽度比例（0.05..1）
-//   uOverscrollY = vecY   = 方向（≥0：底边收窄/漏斗下窄；<0：顶边收窄）
-//   uScrollX = l / width  = -12345 作为「这是 genie 帧」的标记；
-//                           系统自己的拉伸效果没有这个值 → 原样放行
-//   uScrollY = t / height = 圆角半径 / min(视口宽, 高)
-//
-// 形状：u = y/H；φ = 下窄 ? √u : 1−√(1−u)；w = 下窄 ? mix(1, narrow, φ) : mix(narrow, 1, φ)；
-//       xs = ((x/W − 0.5)/w) + 0.5；xs∈[0,1] 内取内容，之外透明。
-
+// HyperMotion protocol 2: see core/GeniePacket and Android 16 StretchShaderFactory.
 uniform shader uContentTexture;
 uniform float uMaxStretchIntensity;
 uniform float uStretchAffectedDistX;
@@ -42,32 +17,44 @@ uniform float uInterpolationStrength;
 uniform float viewportWidth;
 uniform float viewportHeight;
 
+// Android 16 CONTENT_DISTANCE_STRETCHED = 1. Keep normal overscroll on both axes.
+float stretchAxis(float x, float v, float dist, float delta) {
+    if (v == 0.) return x;
+    float t = v > 0. ? 1. - x : x;
+    if (t < 0.) return x + (v > 0. ? delta : -delta);
+    float q = dist - t / (1. + abs(v) * mix(1., t, uInterpolationStrength));
+    return v > 0. ? q : 1. - q;
+}
+float2 unpackRow(float v) {
+    float n = (abs(v) - 2.) * 4194304.;
+    float w = floor(n / 2048.);
+    return float2(w / 2047., (n - 2048. * w - 1024.) / 2048.);
+}
 half4 main(float2 p) {
-    float W = viewportWidth;
-    float H = viewportHeight;
-    if (abs(uScrollX + 12345.0) > 0.5 || W <= 1.0 || H <= 1.0) {
-        return uContentTexture.eval(p);
+    float2 size = float2(viewportWidth, viewportHeight);
+    float2 scroll = float2(uScrollX, uScrollY);
+    float2 raw = size * scroll;
+    float code = floor(-raw.x / 16384. + .5);
+    if (code < 513. || code > 768. || abs(uOverscrollX) < 2. || abs(uOverscrollX) >= 3. || uOverscrollY < 2. || uOverscrollY >= 3.) {
+        if (abs(uScrollX + 12345.) < .5) return uContentTexture.eval(p);
+        float2 n = p / size + scroll;
+        n.x = stretchAxis(n.x,uOverscrollX,uDistanceStretchedX,uDistDiffX);
+        n.y = stretchAxis(n.y,uOverscrollY,uDistanceStretchedY,uDistDiffY);
+        return uContentTexture.eval((n - scroll) * size);
     }
-    float narrow = clamp(uOverscrollX, 0.05, 1.0);
-    float u = clamp(p.y / H, 0.0, 1.0);
-    float down = uOverscrollY >= 0.0 ? 1.0 : 0.0;
-    float phi = down > 0.5 ? sqrt(u) : 1.0 - sqrt(1.0 - u);
-    float wTop = down > 0.5 ? 1.0 : narrow;
-    float wBot = down > 0.5 ? narrow : 1.0;
-    float w = max(mix(wTop, wBot, phi), 0.001);
-    float xs = (p.x / W - 0.5) / w + 0.5;
-    if (xs < 0.0 || xs > 1.0) {
-        return half4(0.0);
-    }
-    float dx = min(xs, 1.0 - xs) * w * W;
-    float dy = min(p.y, H - p.y);
-    float d = min(dx, dy);
-    float r = clamp(uScrollY, 0.0, 0.1) * min(W, H);
-    if (dx < r && dy < r) {
-        d = r - length(float2(r - dx, r - dy));
-    }
-    if (d <= 0.0) {
-        return half4(0.0);
-    }
-    return uContentTexture.eval(float2(xs * W, p.y));
+    float scale = (code - 512.) / 64.;
+    float radius = floor(raw.y / 16384. + .5);
+    float2 origin = floor(raw + float2(code,-radius) * 16384. + .5);
+    float2 local = p - origin;
+    float u = clamp(local.y / size.y,0.,1.);
+    float f = uOverscrollX > 0. ? sqrt(u) : 1. - sqrt(1. - u);
+    float2 a = unpackRow(uOverscrollX), b = unpackRow(uOverscrollY);
+    float2 row = mix(a,b,f);
+    float x = (local.x / size.x - .5 - row.y) / max(row.x,.001) + .5;
+    float2 edge = float2(min(x,1.-x)*row.x*size.x, min(local.y,size.y-local.y));
+    float r = min(radius,.5*min(size.y,min(a.x,b.x)*size.x));
+    float d = min(edge.x,edge.y);
+    if (d < r && max(edge.x,edge.y) < r) d = r - length(float2(r)-edge);
+    float coverage = clamp(.5 + d*scale,0.,1.);
+    return uContentTexture.eval(origin + float2(clamp(x,0.,1.),u)*size) * coverage;
 }

@@ -53,7 +53,6 @@ final class TransactionHooks {
 
     static int install(Hooks hooks, final MotionRuntime rt, ClassLoader loader) {
         final LayerWatch watch = rt.layerWatch();
-        final LayerWatch.Target target = new LayerWatch.Target();
         Class<?> tx = transactionClass(loader);
         if (tx == null) {
             rt.noteWritePoints("找不到 android.view.SurfaceControl$Transaction");
@@ -69,7 +68,7 @@ final class TransactionHooks {
                 continue;
             }
             found.add(m.getName() + "/" + m.getParameterTypes().length);
-            Hooks.Body body = body(kind, rt, watch, target);
+            Hooks.Body body = body(kind, rt, watch);
             if (body == null) {
                 continue;
             }
@@ -91,7 +90,7 @@ final class TransactionHooks {
                             Object a = chain.getArg(0);
                             Object b = chain.getArg(1);
                             if (a instanceof SurfaceControl) {
-                                watch.onReparent((SurfaceControl) a,
+                                watch.onReparent((SurfaceControl.Transaction) chain.getThisObject(), (SurfaceControl) a,
                                         b instanceof SurfaceControl ? (SurfaceControl) b : null,
                                         System.nanoTime());
                             }
@@ -174,7 +173,7 @@ final class TransactionHooks {
     }
 
     private static Hooks.Body body(final WritePoints.Kind kind, final MotionRuntime rt,
-                                   final LayerWatch watch, final LayerWatch.Target target) {
+                                   final LayerWatch watch) {
         switch (kind) {
             case MATRIX9:
             case MATRIX:
@@ -198,6 +197,7 @@ final class TransactionHooks {
                                     ? (float[]) chain.getArg(2) : null;
                             watch.onMatrix(id, m, f9, real, tau);
                             watch.resolvePending(id, real, tau);
+                            LayerWatch.Target target = new LayerWatch.Target();
                             target.set(id, sc, chain.getThisObject());
                             watch.applyShape(target, real, tau);
                             LayerWatch.Patch p = watch.patchMatrix(target, m, f9, tau);
@@ -208,7 +208,7 @@ final class TransactionHooks {
                             Matrix out = p.matrix != null ? p.matrix : m;
                             if (kind == WritePoints.Kind.MATRIX9) {
                                 return chain.proceed(new Object[]{sc, out,
-                                        p.float9 != null ? p.float9 : f9});
+                                        f9});
                             }
                             return chain.proceed(new Object[]{sc, out});
                         } finally {
@@ -238,6 +238,7 @@ final class TransactionHooks {
                             float d = (Float) chain.getArg(4);
                             watch.onMatrix4(id, a, b, c, d, real, tau);
                             watch.resolvePending(id, real, tau);
+                            LayerWatch.Target target = new LayerWatch.Target();
                             target.set(id, sc, chain.getThisObject());
                             watch.applyShape(target, real, tau);
                             float[] p = watch.patchMatrix4(target, a, b, c, d, tau);
@@ -271,6 +272,7 @@ final class TransactionHooks {
                             float sy = (Float) chain.getArg(2);
                             watch.onScale(id, sx, sy, real, tau);
                             watch.resolvePending(id, real, tau);
+                            LayerWatch.Target target = new LayerWatch.Target();
                             target.set(id, sc, chain.getThisObject());
                             watch.applyShape(target, real, tau);
                             float[] p = watch.patchScale(target, sx, sy, tau);
@@ -304,6 +306,7 @@ final class TransactionHooks {
                             float y = (Float) chain.getArg(2);
                             watch.onPosition(id, x, y, real, tau);
                             watch.resolvePending(id, real, tau);
+                            LayerWatch.Target target = new LayerWatch.Target();
                             target.set(id, sc, chain.getThisObject());
                             watch.applyShape(target, real, tau);
                             float[] shifted = watch.patchPosition(target, x, y);
@@ -336,6 +339,7 @@ final class TransactionHooks {
                             float a = (Float) chain.getArg(1);
                             watch.onAlpha(id, a, real);
                             watch.resolvePending(id, real, tau);
+                            LayerWatch.Target target = new LayerWatch.Target();
                             target.set(id, sc, chain.getThisObject());
                             watch.applyShape(target, real, tau);
                             float patched = watch.patchAlpha(target, a);
@@ -374,6 +378,7 @@ final class TransactionHooks {
                             android.graphics.Rect dst = (android.graphics.Rect) chain.getArg(2);
                             watch.onGeometry(id, src, dst, real);
                             watch.resolvePending(id, real, tau);
+                            LayerWatch.Target target = new LayerWatch.Target();
                             target.set(id, sc, chain.getThisObject());
                             watch.applyShape(target, real, tau);
                             android.graphics.Rect moved = watch.patchGeometry(target, dst);
@@ -413,6 +418,7 @@ final class TransactionHooks {
                             // 只写 setCrop 的图层：下一帧的裁剪就是「新曲线的第一个值」，
                             // 不动它（这里不 resolve），裁剪通道的 Δv 永远算不出来。
                             watch.resolvePending(id, real, tau);
+                            LayerWatch.Target target = new LayerWatch.Target();
                             target.set(id, sc, chain.getThisObject());
                             watch.applyShape(target, real, tau);
                             android.graphics.Rect moved = watch.patchCrop(target, crop);

@@ -33,9 +33,18 @@ import sys
 # 原厂拉伸着色器一定同时含有这几个名字。少一个就不是我们要找的那段。
 ANCHORS = ("uMaxStretchIntensity", "uOverscrollX", "uDistanceStretchedX")
 
+# 着色器协议版本（写在模块目录的 proto 文件里）。运行时只在系统属性等于这个数时才发
+# 变形参数；旧版补丁（协议 1）没有 proto 文件、旧运行时只认 1 —— 两边互相拒绝。
+PROTOCOL = 2
+
+# 协议 2 的行打包着色器一定会出现的两个记号（core/GeniePacket 的二进制小数打包与
+# unpackRow）。没有它们就不是协议 2 的着色器，不能打上「proto 2」的标签。
+PROTOCOL_SIG = ("unpackRow(", "4194304")
+
 # 我们的着色器里必须用到的 uniform（换进去之后 SF 才会绑定）。
 REQUIRED_UNIFORMS = (
-    "uContentTexture",
+    "uContentTexture", "uScrollX", "uScrollY", "uInterpolationStrength",
+    "uMaxStretchIntensity", "uInverseDistanceStretchedY",
     "uDistanceStretchedX",      # genie 标记
     "uDistanceStretchedY",      # 混合函数符号
     "uOverscrollX",
@@ -93,8 +102,18 @@ def minify(sksl):
 
 
 def check_uniforms(sksl):
-    missing = [u for u in REQUIRED_UNIFORMS if ("uniform" in sksl and u not in sksl)]
+    missing = [u for u in REQUIRED_UNIFORMS
+               if "uniform " + ("shader " if u == "uContentTexture" else "float ") + u + ";" not in sksl]
     return missing
+
+
+def protocol_problem(sksl):
+    """着色器是不是协议 2 的那一份；不是就返回原因（空串 = 没问题）。"""
+    lack = [t for t in PROTOCOL_SIG if t not in sksl]
+    if lack:
+        return ("着色器不是协议 %d 的版本（缺少标记：%s）。旧协议着色器不能配新版运行时 —— "
+                "新版会把行打包参数发给它。" % (PROTOCOL, ", ".join(lack)))
+    return ""
 
 
 def patch(stock_path, out_dir, sksl_path, dry_run=False, print_stock=False):
@@ -108,6 +127,9 @@ def patch(stock_path, out_dir, sksl_path, dry_run=False, print_stock=False):
     missing = check_uniforms(new_text)
     if missing:
         return fail("着色器缺少必需的 uniform：" + ", ".join(missing))
+    bad_proto = protocol_problem(new_text)
+    if bad_proto:
+        return fail(bad_proto)
 
     hits = find_strings(bytes(blob))
     if not hits:
@@ -135,6 +157,11 @@ def patch(stock_path, out_dir, sksl_path, dry_run=False, print_stock=False):
                     "  字符串是编进只读段的，不能就地加长；请精简着色器，或改用"
                     "「把文本搬到 LOAD 段尾部零填充区并修正 adrp/add」的做法（见 README）。")
 
+    original = old.decode("utf-8", "replace")
+    if (end == len(blob) or check_uniforms(minify(original)) or "main(" not in original
+            or "unpackRow(" in original or "12345.0" in original):
+        return fail("不是支持的原厂拉伸着色器，可能已有补丁。请先恢复原厂并重启。")
+
     if dry_run:
         print("dry-run：未写入。")
         return 0
@@ -153,6 +180,10 @@ def patch(stock_path, out_dir, sksl_path, dry_run=False, print_stock=False):
         f.write(sha256(stock_path) + "\n")
     with open(os.path.join(out_dir, "patched.sha256"), "w") as f:
         f.write(sha256(out_path) + "\n")
+    with open(os.path.join(out_dir, "proto"), "w") as f:
+        f.write("%d\n" % PROTOCOL)
+    with open(os.path.join(out_dir, "shader.sha256"), "w") as f:
+        f.write(hashlib.sha256(new_text.encode("utf-8")).hexdigest() + "\n")
 
     print(f"写入 {out_path}")
     print(f"原厂 SHA-256 {sha256(stock_path)}")
@@ -217,12 +248,17 @@ half4 main(float2 p) {
     dup_hits = len(find_strings(bytes(dup))) > 1
 
     checks = [
+        ("缺少参数声明时拒绝", bool(check_uniforms("half4 main(){}"))),
+        ("完整参数通过", not check_uniforms(fake_stock)),
         ("找到唯一一处候选", ok),
         ("边界恰好是整段文本", ok),
         ("超长会被拒", too_long),
         ("重复候选会被拒", dup_hits),
         ("注释被去掉", "//" not in minify("a\n//c\nb")),
         ("折叠后非空", len(minify(fake_stock)) > 100),
+        ("旧协议着色器被拒", bool(protocol_problem(fake_stock))),
+        ("新协议着色器通过", not protocol_problem("unpackRow( 4194304")),
+        ("只带一半签名也过不了", bool(protocol_problem("unpackRow( 1."))),
     ]
     bad = 0
     for name, passed in checks:
@@ -244,10 +280,23 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="只检查，不写")
     ap.add_argument("--print-stock", action="store_true", help="打印原厂着色器以便核对 uniform 映射")
     ap.add_argument("--selftest", action="store_true", help="验证工具自身的机械部分")
+    ap.add_argument("--shader-sha", action="store_true",
+                    help="只打印 --sksl（去注释后）的 SHA-256，安装器用它核对是否旧版着色器")
+    ap.add_argument("--protocol", action="store_true", help="只打印着色器协议版本号")
     a = ap.parse_args()
 
     if a.selftest:
         return selftest()
+    if a.shader_sha:
+        text = open(a.sksl, encoding="utf-8").read()
+        bad_proto = protocol_problem(minify(text))
+        if bad_proto:
+            return fail(bad_proto)
+        print(hashlib.sha256(minify(text).encode("utf-8")).hexdigest())
+        return 0
+    if a.protocol:
+        print(PROTOCOL)
+        return 0
     if not a.stock:
         ap.error("需要 --stock（或用 --selftest）")
     return patch(a.stock, a.out, a.sksl, a.dry_run, a.print_stock)

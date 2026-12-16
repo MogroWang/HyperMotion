@@ -29,7 +29,8 @@ public final class ShaderPatch {
 
     /** 我们的着色器里必须用到的 uniform（换进去之后 SF 才会绑定）。 */
     public static final String[] REQUIRED_UNIFORMS = {
-            "uContentTexture",
+            "uContentTexture", "uScrollX", "uScrollY", "uInterpolationStrength",
+            "uMaxStretchIntensity", "uInverseDistanceStretchedY",
             "uDistanceStretchedX",
             "uDistanceStretchedY",
             "uOverscrollX",
@@ -115,14 +116,12 @@ public final class ShaderPatch {
     /** 缺少的必需 uniform（已去掉注释后检查）。 */
     public static String missingUniforms(String sksl) {
         StringBuilder b = new StringBuilder();
-        if (sksl != null && sksl.contains("uniform")) {
-            for (String u : REQUIRED_UNIFORMS) {
-                if (!sksl.contains(u)) {
-                    if (b.length() > 0) {
-                        b.append(", ");
-                    }
-                    b.append(u);
-                }
+        if (sksl == null) return "uContentTexture";
+        for (String u : REQUIRED_UNIFORMS) {
+            String type = u.equals("uContentTexture") ? "shader" : "float";
+            if (!sksl.contains("uniform " + type + " " + u + ";")) {
+                if (b.length() > 0) b.append(", ");
+                b.append(u);
             }
         }
         return b.toString();
@@ -220,6 +219,12 @@ public final class ShaderPatch {
                     + " 字节，放不下。\n"
                     + "  字符串是编进只读段的，不能就地加长；需要精简着色器，"
                     + "或改用把文本搬到零填充区并修正指令引用的做法。");
+        }
+        String original = new String(stock, r.start, capacity, StandardCharsets.UTF_8);
+        if (r.end == stock.length || !missingUniforms(minify(original)).isEmpty()
+                || !original.contains("main(") || original.contains("unpackRow(")
+                || original.contains("12345.0")) {
+            return Result.fail("不是支持的原厂拉伸着色器，可能已有补丁。请先恢复原厂并重启。");
         }
         byte[] patched = Arrays.copyOf(stock, stock.length);
         System.arraycopy(replacement, 0, patched, r.start, replacement.length);
